@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets & env
+.env
+.env.local
+*.key
+*.pem
+*.jks
+*.keystore
+*.apk
+*.aab
+google-services.json
+firebase-service-account.json
+
+# Logs & runtime
+*.log
+audit_logs/
+models/
+poc/disposable_ws/created_by_acp.txt

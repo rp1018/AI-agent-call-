@@ -1,0 +1,131 @@
+# Setup & Installation Guide (Windows + Android)
+
+## 1. Prerequisites
+
+- **Windows 10/11** with **Python 3.12+**
+- **Antigravity CLI (`agy`)** installed and authenticated (`agy --version`)
+- **Flutter SDK** and **Android SDK / Gradle**
+- **LiveKit Cloud** account (free `Build` tier) or self-hosted LiveKit server
+
+---
+
+## 2. Python Virtual Environment & Dependencies
+
+```powershell
+cd "D:\RP\RP test project\rp call"
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+---
+
+## 3. Antigravity CLI Verification
+
+Verify `agy` is installed and authenticated:
+
+```powershell
+agy --version
+agy acp --help
+```
+
+If not authenticated yet, run `agy` interactively or `agy acp --login` and complete Google sign-in.
+
+---
+
+## 4. Local Voice Models (Piper TTS & Faster-Whisper STT)
+
+### Piper TTS (`en_US-lessac-medium`)
+```powershell
+New-Item -ItemType Directory -Force "D:\RP\RP test project\rp call\models\piper" | Out-Null
+.\.venv\Scripts\python.exe -m piper.download_voices --download-dir "D:\RP\RP test project\rp call\models\piper" en_US-lessac-medium
+```
+
+### Faster-Whisper (`base`)
+`faster-whisper` downloads the `Systran/faster-whisper-base` CTranslate2 model automatically on first use and caches it in `%USERPROFILE%\.cache\huggingface\hub`.
+
+---
+
+## 5. Environment Configuration (`.env`)
+
+Copy `.env.example` to `.env` and fill in your real values (never commit `.env`):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Required variables:
+
+| Variable | Description |
+|---|---|
+| `RP_BACKEND_HOST` | Bind host for FastAPI (e.g., `0.0.0.0` for LAN or `127.0.0.1` for local) |
+| `RP_BACKEND_PORT` | Backend port (default `8000`) |
+| `RP_CLIENT_BEARER_TOKEN` | Secret bearer token entered in Android Settings |
+| `RP_BRIDGE_SECRET` | Shared secret between Backend and Windows PC Bridge |
+| `LIVEKIT_URL` | LiveKit WebSocket URL (`wss://<project>.livekit.cloud`) |
+| `LIVEKIT_API_KEY` | LiveKit API key (backend only) |
+| `LIVEKIT_API_SECRET` | LiveKit API secret (backend only) |
+| `RP_ALLOWED_WORKSPACES` | Semicolon- or comma-separated list of approved local directories |
+| `RP_DEFAULT_WORKSPACE` | Default workspace path for new calls |
+| `RP_ENABLE_VOICE_AGENT` | Set `true` to enable LiveKit `VoiceCallRunner` on the PC Bridge |
+
+---
+
+## 6. Running Backend & PC Bridge
+
+Terminal 1 (FastAPI Backend):
+```powershell
+cd "D:\RP\RP test project\rp call"
+.\.venv\Scripts\python.exe -m uvicorn backend.app:app --host 0.0.0.0 --port 8000
+```
+
+Terminal 2 (Windows PC Bridge):
+```powershell
+cd "D:\RP\RP test project\rp call"
+.\.venv\Scripts\python.exe -m pc_bridge.bridge
+```
+
+---
+
+## 7. Building & Installing the Android App
+
+```powershell
+cd "D:\RP\RP test project\rp call\android_app"
+flutter pub get
+flutter build apk --target-platform android-arm64 --release
+```
+
+### USB Debugging Setup (Recommended for Local Testing)
+1. Enable **Developer options** and **USB debugging** on your Android phone, then connect via USB.
+2. Verify the device is detected and forward port `8000` over USB:
+   ```powershell
+   adb devices
+   adb install -r build\app\outputs\flutter-apk\app-release.apk
+   adb reverse tcp:8000 tcp:8000
+   ```
+3. In **RP CALL → Settings** on your phone:
+   - Set **Backend URL** to `http://127.0.0.1:8000` (forwarded via `adb reverse`).
+   - Paste `RP_CLIENT_BEARER_TOKEN` from your local `.env`.
+   - Tap **Save & Register Device**.
+
+### LAN Alternative (Over Wi-Fi Without USB)
+- Find your PC's Wi-Fi IPv4 address (`ipconfig`), allow inbound TCP port `8000` in Windows Firewall on your private network, and set **Backend URL** in Android Settings to `http://<YOUR_PC_LAN_IP>:8000`.
+
+---
+
+## 8. Antigravity → Android Outbound Calling (Optional)
+
+1. Download your Firebase Admin SDK service account JSON (`rp-claude-code`) and save it as `D:\RP\RP test project\rp call\firebase-service-account.json` (gitignored).
+2. Set `FIREBASE_CREDENTIALS_PATH=D:\RP\RP test project\rp call\firebase-service-account.json` in `.env` and restart `uvicorn`.
+3. Tap **Save & Register Device** in Android Settings to register the device's FCM token.
+4. Trigger a call from the PC:
+   ```powershell
+   .\.venv\Scripts\python.exe -m pc_bridge.call_phone --reason "Ready to review"
+   ```
+
+---
+
+## 9. Known Limitations & `claude-mem` Note
+
+- **Optional `claude-mem` warning:** If `claude-mem` is enabled globally without a Claude Code login, Antigravity may emit a `claude-mem outage` notice. Disable it via `agy mcp disable claude-mem`; `voice_agent/text_sanitizer.py` also strips this notice before TTS playback.
+- **In-memory backend state:** Restarting `uvicorn` clears registered devices and active calls; tap **Save & Register Device** again after a backend restart.
