@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../app/theme.dart';
 import '../../core/network/api_models.dart';
 import '../call_state/call_controller.dart';
+import '../approvals/approval_sheet.dart';
 import '../settings/settings_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -19,10 +20,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = const [
-      _DashboardTab(),
-      SettingsScreen(),
-    ];
+    final pages = const [_DashboardTab(), SettingsScreen()];
 
     return Scaffold(
       backgroundColor: AppTheme.background,
@@ -58,6 +56,17 @@ class _DashboardTab extends ConsumerWidget {
     final controller = ref.read(appControllerProvider.notifier);
     final config = state.config;
     final configured = config != null && config.isConfigured;
+    final bridgeState = state.bridges.isEmpty
+        ? 'disconnected'
+        : state.bridges.first.connectionState;
+    final bridgeStateLabel = switch (bridgeState) {
+      'connected' => 'Connected',
+      'connecting' => 'Connecting',
+      'reconnecting' => 'Reconnecting',
+      'antigravity_unavailable' => 'Antigravity unavailable',
+      'error' => 'Error',
+      _ => 'Disconnected',
+    };
 
     return SafeArea(
       child: RefreshIndicator(
@@ -67,8 +76,11 @@ class _DashboardTab extends ConsumerWidget {
           children: [
             Row(
               children: [
-                const Icon(Icons.graphic_eq_rounded,
-                    color: AppTheme.accent, size: 24),
+                const Icon(
+                  Icons.graphic_eq_rounded,
+                  color: AppTheme.accent,
+                  size: 24,
+                ),
                 const SizedBox(width: 10),
                 const Text(
                   'RP CALL',
@@ -83,7 +95,10 @@ class _DashboardTab extends ConsumerWidget {
                 IconButton(
                   tooltip: 'Refresh status',
                   onPressed: state.isBusy ? null : controller.refreshStatus,
-                  icon: const Icon(Icons.refresh, color: AppTheme.textSecondary),
+                  icon: const Icon(
+                    Icons.refresh,
+                    color: AppTheme.textSecondary,
+                  ),
                 ),
               ],
             ),
@@ -128,21 +143,37 @@ class _DashboardTab extends ConsumerWidget {
                       label: 'Backend',
                       value: !configured
                           ? 'Not configured'
-                          : (state.backendHealthy ? 'Connected' : 'Unreachable'),
+                          : (state.backendHealthy
+                                ? 'Connected'
+                                : 'Unreachable'),
                       ok: configured && state.backendHealthy,
                     ),
                     const SizedBox(height: 8),
                     _StatusRow(
                       label: 'PC Bridge',
-                      value: state.bridgeOnline ? 'Online' : 'Offline',
-                      ok: state.bridgeOnline,
+                      value: bridgeStateLabel,
+                      ok: bridgeState == 'connected',
                     ),
                     const SizedBox(height: 8),
                     _StatusRow(
                       label: 'Antigravity Agent',
-                      value: state.antigravityReady ? 'Ready (ACP)' : 'Unavailable',
+                      value: state.antigravityReady
+                          ? 'Ready (ACP)'
+                          : 'Unavailable',
                       ok: state.antigravityReady,
                     ),
+                    if (state.bridges.isNotEmpty &&
+                        (state.bridges.first.statusDetail ?? '')
+                            .isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        state.bridges.first.statusDetail!,
+                        style: const TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     _StatusRow(
                       label: 'Microphone',
@@ -153,6 +184,60 @@ class _DashboardTab extends ConsumerWidget {
                 ),
               ),
             ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                const Text(
+                  'Approvals',
+                  style: TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Refresh approvals',
+                  onPressed: controller.refreshApprovals,
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+            if (state.approvals.isEmpty)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(14),
+                  child: Text(
+                    'No approval requests.',
+                    style: TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              )
+            else
+              ...state.approvals
+                  .take(20)
+                  .map(
+                    (approval) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: ApprovalCard(
+                        approval: approval,
+                        isBusy: state.approvalInFlightIds.contains(
+                          approval.approvalId,
+                        ),
+                        onApprove: () => controller.decideApproval(
+                          approvalId: approval.approvalId,
+                          decision: 'approve',
+                        ),
+                        onReject: () => controller.decideApproval(
+                          approvalId: approval.approvalId,
+                          decision: 'reject',
+                        ),
+                      ),
+                    ),
+                  ),
             const SizedBox(height: 20),
             ElevatedButton.icon(
               onPressed: state.isBusy ? null : () => controller.startCall(),
@@ -166,9 +251,7 @@ class _DashboardTab extends ConsumerWidget {
                       ),
                     )
                   : const Icon(Icons.call_rounded),
-              label: Text(
-                state.isBusy ? 'Connecting…' : 'Call Antigravity',
-              ),
+              label: Text(state.isBusy ? 'Connecting…' : 'Call Antigravity'),
             ),
             if (!state.micGranted) ...[
               const SizedBox(height: 10),
@@ -203,7 +286,10 @@ class _DashboardTab extends ConsumerWidget {
                     onPressed: controller.clearHistory,
                     child: const Text(
                       'Clear',
-                      style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
               ],
@@ -215,14 +301,17 @@ class _DashboardTab extends ConsumerWidget {
                   padding: EdgeInsets.all(16),
                   child: Text(
                     'No calls yet. Tap "Call Antigravity" to start your first voice session.',
-                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                    style: TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
               )
             else
               ...state.history.take(10).map((entry) {
-                final timeLabel =
-                    DateFormat('MMM d, HH:mm').format(entry.timestamp.toLocal());
+                final timeLabel = DateFormat('MMM d, HH:mm')
+                    .format(entry.timestamp.toLocal());
                 final dur = entry.durationSeconds != null
                     ? ' • ${entry.durationSeconds}s'
                     : '';
@@ -335,10 +424,7 @@ class _Banner extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              message,
-              style: TextStyle(color: color, fontSize: 13),
-            ),
+            child: Text(message, style: TextStyle(color: color, fontSize: 13)),
           ),
           IconButton(
             onPressed: onDismiss,

@@ -91,6 +91,13 @@ def test_bridge_ws_auth_heartbeat_livekit_jwt_and_approval_dedupe():
         ws.send_json({"type": "heartbeat", "bridge_id": "win-pc-1", "antigravity_ready": True})
         assert ws.receive_json()["type"] == "heartbeat_ack"
 
+        registered = client.post(
+            "/api/devices/register",
+            headers=_auth_headers(),
+            json={"device_id": "pixel-8", "device_name": "Pixel 8"},
+        )
+        assert registered.status_code == 200
+
         # Start call & verify LiveKit JWT
         start = client.post(
             "/api/calls/start",

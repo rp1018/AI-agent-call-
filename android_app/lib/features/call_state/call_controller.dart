@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -14,12 +16,7 @@ import '../../services/firebase_service.dart';
 import '../../services/livekit_service.dart';
 import '../../services/notification_service.dart';
 
-enum AppRoutePhase {
-  loading,
-  home,
-  incomingCall,
-  activeCall,
-}
+enum AppRoutePhase { loading, home, incomingCall, activeCall }
 
 class AppState {
   final AppRoutePhase routePhase;
@@ -113,14 +110,17 @@ class AppState {
       firebaseReady: firebaseReady ?? this.firebaseReady,
       fcmToken: fcmToken ?? this.fcmToken,
       isBusy: isBusy ?? this.isBusy,
-      statusBanner:
-          clearStatusBanner ? null : (statusBanner ?? this.statusBanner),
+      statusBanner: clearStatusBanner
+          ? null
+          : (statusBanner ?? this.statusBanner),
       errorBanner: clearErrorBanner ? null : (errorBanner ?? this.errorBanner),
-      incomingCall:
-          clearIncomingCall ? null : (incomingCall ?? this.incomingCall),
+      incomingCall: clearIncomingCall
+          ? null
+          : (incomingCall ?? this.incomingCall),
       activeJoin: clearActiveJoin ? null : (activeJoin ?? this.activeJoin),
-      activeSession:
-          clearActiveSession ? null : (activeSession ?? this.activeSession),
+      activeSession: clearActiveSession
+          ? null
+          : (activeSession ?? this.activeSession),
       voiceState: voiceState ?? this.voiceState,
       callDurationSeconds: callDurationSeconds ?? this.callDurationSeconds,
       transcripts: transcripts ?? this.transcripts,
@@ -134,10 +134,12 @@ class AppState {
 
 final secureStorageProvider = Provider((_) => SecureStorageService());
 final apiServiceProvider = Provider((_) => ApiService());
-final liveKitServiceProvider =
-    Provider<VoiceTransportService>((_) => LiveKitService());
-final firebaseServiceProvider =
-    Provider<PushMessagingService>((_) => FirebaseService());
+final liveKitServiceProvider = Provider<VoiceTransportService>(
+  (_) => LiveKitService(),
+);
+final firebaseServiceProvider = Provider<PushMessagingService>(
+  (_) => FirebaseService(),
+);
 final notificationServiceProvider = Provider((_) => NotificationService());
 final callHistoryStoreProvider = Provider((_) => CallHistoryStore());
 
@@ -150,6 +152,10 @@ class AppController extends Notifier<AppState> {
   final Set<String> _handledIncomingCallIds = <String>{};
   Timer? _durationTimer;
   Timer? _approvalPollTimer;
+  Timer? _approvalSyncTimer;
+  Timer? _clientWsReconnectTimer;
+  WebSocket? _clientWs;
+  StreamSubscription<dynamic>? _clientWsSub;
   Timer? _incomingExpiryTimer;
   StreamSubscription<LiveKitVoiceState>? _lkStateSub;
   StreamSubscription<Map<String, dynamic>>? _lkDataSub;
@@ -163,6 +169,10 @@ class AppController extends Notifier<AppState> {
     ref.onDispose(() {
       _durationTimer?.cancel();
       _approvalPollTimer?.cancel();
+      _approvalSyncTimer?.cancel();
+      _clientWsReconnectTimer?.cancel();
+      _clientWsSub?.cancel();
+      _clientWs?.close();
       _incomingExpiryTimer?.cancel();
       _lkStateSub?.cancel();
       _lkDataSub?.cancel();
@@ -208,7 +218,9 @@ class AppController extends Notifier<AppState> {
     _fcmTokenSub = firebase.tokenRefreshes.listen(_handleFcmTokenRefresh);
 
     _notifActionSub?.cancel();
-    _notifActionSub = notifications.actionStream.listen(_handleNotificationAction);
+    _notifActionSub = notifications.actionStream.listen(
+      _handleNotificationAction,
+    );
 
     state = state.copyWith(
       routePhase: AppRoutePhase.home,
@@ -220,15 +232,18 @@ class AppController extends Notifier<AppState> {
     );
 
     if (config.isConfigured) {
-      if (firebase.currentToken != null) {
-        try {
-          await ref.read(apiServiceProvider).registerDevice(
-                config: config,
-                fcmToken: firebase.currentToken,
-              );
-        } catch (_) {}
-      }
+      try {
+        await ref
+            .read(apiServiceProvider)
+            .registerDevice(config: config, fcmToken: firebase.currentToken);
+      } catch (_) {}
       await refreshStatus();
+      await refreshApprovals();
+      _connectClientSocket();
+      _approvalSyncTimer?.cancel();
+      _approvalSyncTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+        refreshApprovals();
+      });
     }
 
     if (launchEvent != null) {
@@ -272,9 +287,16 @@ class AppController extends Notifier<AppState> {
       state = state.copyWith(config: updated);
 
       if (updated.isConfigured) {
-        final token = state.fcmToken ?? await ref.read(firebaseServiceProvider).refreshFcmToken();
+        await _clientWsSub?.cancel();
+        await _clientWs?.close();
+        _clientWs = null;
+        final token =
+            state.fcmToken ??
+            await ref.read(firebaseServiceProvider).refreshFcmToken();
         await api.registerDevice(config: updated, fcmToken: token);
         await refreshStatus();
+        await refreshApprovals();
+        _connectClientSocket();
         state = state.copyWith(
           isBusy: false,
           fcmToken: token,
@@ -284,10 +306,7 @@ class AppController extends Notifier<AppState> {
         state = state.copyWith(isBusy: false);
       }
     } catch (e) {
-      state = state.copyWith(
-        isBusy: false,
-        errorBanner: e.toString(),
-      );
+      state = state.copyWith(isBusy: false, errorBanner: e.toString());
     }
   }
 
@@ -427,19 +446,122 @@ class AppController extends Notifier<AppState> {
   }
 
   Future<void> syncApprovals(AppConfig cfg, String callId) async {
-    if (state.routePhase != AppRoutePhase.activeCall) return;
     final api = ref.read(apiServiceProvider);
     try {
       final remote = await api.listApprovals(config: cfg, callId: callId);
-      if (remote.isEmpty) return;
-      final merged = Map<String, ApprovalRequestRecord>.fromEntries(
-        state.approvals.map((a) => MapEntry(a.approvalId, a)),
-      );
-      for (final item in remote) {
-        merged[item.approvalId] = item;
-      }
-      state = state.copyWith(approvals: merged.values.toList());
+      _mergeApprovals(remote);
     } catch (_) {}
+  }
+
+  Future<void> refreshApprovals() async {
+    final cfg = state.config;
+    if (cfg == null || !cfg.isConfigured) return;
+    try {
+      final remote = await ref
+          .read(apiServiceProvider)
+          .listApprovals(config: cfg);
+      _mergeApprovals(remote);
+    } catch (_) {}
+  }
+
+  Future<void> _connectClientSocket() async {
+    final cfg = state.config;
+    if (cfg == null || !cfg.isConfigured || _clientWs != null) return;
+    try {
+      final base = Uri.parse(cfg.normalizedBaseUrl);
+      final wsUri = base.replace(
+        scheme: base.scheme == 'https' ? 'wss' : 'ws',
+        path: '${base.path}/ws/client'.replaceAll('//', '/'),
+        queryParameters: {'device_id': cfg.deviceId.trim()},
+      );
+      final socket = await WebSocket.connect(
+        wsUri.toString(),
+        headers: {
+          'Authorization': 'Bearer ${cfg.apiAuthToken.trim()}',
+          'x-device-id': cfg.deviceId.trim(),
+        },
+      ).timeout(const Duration(seconds: 8));
+      _clientWs = socket;
+      _clientWsSub = socket.listen(
+        (raw) {
+          try {
+            final event = jsonDecode(raw.toString());
+            if (event is Map<String, dynamic>) _handleBackendEvent(event);
+          } catch (_) {}
+        },
+        onDone: _scheduleClientWsReconnect,
+        onError: (_) => _scheduleClientWsReconnect(),
+      );
+      Timer.periodic(const Duration(seconds: 20), (timer) {
+        if (_clientWs != socket) {
+          timer.cancel();
+        } else {
+          try {
+            socket.add(jsonEncode({'type': 'ping'}));
+          } catch (_) {
+            timer.cancel();
+          }
+        }
+      });
+    } catch (_) {
+      _scheduleClientWsReconnect();
+    }
+  }
+
+  void _scheduleClientWsReconnect() {
+    _clientWs = null;
+    _clientWsSub?.cancel();
+    _clientWsSub = null;
+    _clientWsReconnectTimer?.cancel();
+    _clientWsReconnectTimer = Timer(
+      const Duration(seconds: 3),
+      _connectClientSocket,
+    );
+  }
+
+  void _handleBackendEvent(Map<String, dynamic> event) {
+    final type = event['type']?.toString();
+    if (type == 'snapshot') {
+      final approvals = (event['approvals'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(ApprovalRequestRecord.fromJson)
+          .toList();
+      _mergeApprovals(approvals);
+      final incoming = event['incoming_call'];
+      if (incoming is Map<String, dynamic>) {
+        final payload = IncomingCallPayload.tryFromMap(incoming);
+        if (payload != null) _handleIncomingCall(payload);
+      }
+    } else if (type == 'approval_request') {
+      final raw = event['approval'] is Map<String, dynamic>
+          ? event['approval'] as Map<String, dynamic>
+          : event;
+      _mergeApprovals([ApprovalRequestRecord.fromJson(raw)]);
+    } else if (type == 'approval_resolved') {
+      final raw = event['approval'];
+      if (raw is Map<String, dynamic>) {
+        _mergeApprovals([ApprovalRequestRecord.fromJson(raw)]);
+      }
+    } else if (type == 'incoming_call') {
+      final raw = event['call'] is Map<String, dynamic>
+          ? event['call'] as Map<String, dynamic>
+          : event;
+      final payload = IncomingCallPayload.tryFromMap(raw);
+      if (payload != null) _handleIncomingCall(payload);
+    } else if (type == 'bridge_status') {
+      refreshStatus();
+    }
+  }
+
+  void _mergeApprovals(List<ApprovalRequestRecord> remote) {
+    if (remote.isEmpty) return;
+    final merged = Map<String, ApprovalRequestRecord>.fromEntries(
+      state.approvals.map((a) => MapEntry(a.approvalId, a)),
+    );
+    for (final item in remote) {
+      merged[item.approvalId] = item;
+    }
+    state = state.copyWith(approvals: merged.values.toList());
   }
 
   void _handleDataEvent(Map<String, dynamic> event) {
@@ -451,7 +573,11 @@ class AppController extends Notifier<AppState> {
       if (text.trim().isEmpty) return;
 
       final list = List<TranscriptEntry>.from(state.transcripts);
-      if (speaker == 'agent' && !isFinal && list.isNotEmpty && !list.last.isFinal && list.last.speaker == 'agent') {
+      if (speaker == 'agent' &&
+          !isFinal &&
+          list.isNotEmpty &&
+          !list.last.isFinal &&
+          list.last.speaker == 'agent') {
         final updated = list.last.copyWith(text: '${list.last.text}$text');
         list[list.length - 1] = updated;
       } else {
@@ -501,8 +627,10 @@ class AppController extends Notifier<AppState> {
       final status = ApprovalStatus.fromString(event['status']?.toString());
       if (approvalId != null) {
         final updated = state.approvals
-            .map((a) =>
-                a.approvalId == approvalId ? a.copyWith(status: status) : a)
+            .map(
+              (a) =>
+                  a.approvalId == approvalId ? a.copyWith(status: status) : a,
+            )
             .toList();
         state = state.copyWith(approvals: updated);
       }
@@ -584,7 +712,11 @@ class AppController extends Notifier<AppState> {
       await voice.disconnect();
       if (cfg != null && session != null) {
         try {
-          await api.endCall(config: cfg, callId: session.callId, reason: reason);
+          await api.endCall(
+            config: cfg,
+            callId: session.callId,
+            reason: reason,
+          );
         } catch (_) {}
         await historyStore.upsert(
           CallHistoryEntry(
@@ -620,10 +752,9 @@ class AppController extends Notifier<AppState> {
     final cfg = state.config;
     if (cfg != null && cfg.isConfigured) {
       try {
-        await ref.read(apiServiceProvider).registerDevice(
-              config: cfg,
-              fcmToken: newToken,
-            );
+        await ref
+            .read(apiServiceProvider)
+            .registerDevice(config: cfg, fcmToken: newToken);
       } catch (_) {}
     }
   }
@@ -635,7 +766,9 @@ class AppController extends Notifier<AppState> {
 
     _handledIncomingCallIds.add(payload.callId);
     _incomingExpiryTimer?.cancel();
-    final remaining = payload.expiresAt.toUtc().difference(DateTime.now().toUtc());
+    final remaining = payload.expiresAt.toUtc().difference(
+      DateTime.now().toUtc(),
+    );
     if (remaining > Duration.zero) {
       _incomingExpiryTimer = Timer(remaining, () {
         if (state.routePhase == AppRoutePhase.incomingCall &&
@@ -746,10 +879,9 @@ class AppController extends Notifier<AppState> {
       await notifications.cancelIncomingCall(incoming.callId);
       if (cfg != null && cfg.isConfigured) {
         try {
-          await ref.read(apiServiceProvider).declineCall(
-                config: cfg,
-                callId: incoming.callId,
-              );
+          await ref
+              .read(apiServiceProvider)
+              .declineCall(config: cfg, callId: incoming.callId);
         } catch (_) {}
       }
       await historyStore.upsert(

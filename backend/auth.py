@@ -43,6 +43,18 @@ def verify_bridge_token(token: str | None, settings: BackendSettings) -> bool:
     return _constant_time_equals(token.strip(), settings.rp_bridge_secret)
 
 
+def verify_client_token(token: str | None, settings: BackendSettings) -> bool:
+    """Validate Bearer token presented by an Android/client WebSocket."""
+    if not token:
+        return False
+    raw = token.strip()
+    if raw.startswith("Bearer "):
+        raw = raw.removeprefix("Bearer ").strip()
+    if not raw:
+        return False
+    return _constant_time_equals(raw, settings.rp_client_bearer_token)
+
+
 async def require_bridge_or_client_auth(
     authorization: str | None = Header(default=None),
     x_bridge_secret: str | None = Header(default=None),

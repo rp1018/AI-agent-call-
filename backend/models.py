@@ -25,12 +25,29 @@ class ApprovalStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+class BridgeConnectionState(str, Enum):
+    CONNECTED = "connected"
+    CONNECTING = "connecting"
+    RECONNECTING = "reconnecting"
+    DISCONNECTED = "disconnected"
+    ANTIGRAVITY_UNAVAILABLE = "antigravity_unavailable"
+    ERROR = "error"
+
+
+class RiskLevel(str, Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 class HealthResponse(BaseModel):
     status: str
     bridge_online: bool
     antigravity_ready: bool
+    connection_state: BridgeConnectionState = BridgeConnectionState.DISCONNECTED
     fcm_configured: bool = False
     active_calls: int
+    pending_approvals: int = 0
 
 
 class DeviceRegisterRequest(BaseModel):
@@ -116,9 +133,15 @@ class ApprovalRequestRecord(BaseModel):
     approval_id: str
     call_id: str
     bridge_id: str
+    source: str = "call"
     tool_name: str
     title: str
     kind: str
+    workspace: str | None = None
+    command_or_path: str | None = None
+    explanation: str = ""
+    risk_level: RiskLevel = RiskLevel.MEDIUM
+    requires_confirmation: bool = False
     locations: list[str] = Field(default_factory=list)
     raw_input: dict[str, Any] = Field(default_factory=dict)
     options: list[ApprovalOption] = Field(default_factory=list)
@@ -128,17 +151,30 @@ class ApprovalRequestRecord(BaseModel):
     expires_at: datetime
     decided_at: datetime | None = None
     decided_by: str | None = None
+    decided_by_device_id: str | None = None
 
 
 class ApprovalDecisionRequest(BaseModel):
     decision: str = Field(pattern="^(approve|reject)$")
     option_id: str | None = None
+    device_id: str | None = None
+
+
+class StandalonePromptRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=16000)
+    workspace: str | None = Field(default=None, max_length=512)
+    bridge_id: str | None = Field(default=None, max_length=128)
+    device_id: str | None = Field(default=None, max_length=128)
 
 
 class BridgeStatusRecord(BaseModel):
     bridge_id: str
     online: bool
     antigravity_ready: bool
+    connection_state: BridgeConnectionState = BridgeConnectionState.DISCONNECTED
+    acp_alive: bool = False
+    status_detail: str | None = None
+    active_sessions: int = 0
     allowed_workspaces: list[str] = Field(default_factory=list)
     default_workspace: str | None = None
     last_heartbeat: datetime | None = None

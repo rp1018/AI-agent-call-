@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Protocol
 
 import firebase_admin
 from firebase_admin import credentials, messaging
 
-from .models import CallSession
+from .models import ApprovalRequestRecord, CallSession
 
 
 class FcmSender(Protocol):
@@ -16,6 +17,10 @@ class FcmSender(Protocol):
     def is_configured(self) -> bool: ...
 
     async def send_incoming_call(self, fcm_token: str, session: CallSession) -> str: ...
+
+    async def send_approval_request(
+        self, fcm_token: str, approval: ApprovalRequestRecord
+    ) -> str: ...
 
 
 class FirebaseFcmService:
@@ -63,4 +68,34 @@ class FirebaseFcmService:
                 ttl=45,
             ),
         )
-        return messaging.send(msg, app=app)
+        return await asyncio.to_thread(messaging.send, msg, app=app)
+
+    async def send_approval_request(
+        self, fcm_token: str, approval: ApprovalRequestRecord
+    ) -> str:
+        app = self._ensure_app()
+        data = {
+            "type": "approval_request",
+            "approval_id": approval.approval_id,
+            "call_id": approval.call_id,
+            "bridge_id": approval.bridge_id,
+            "source": approval.source,
+            "tool_name": approval.tool_name,
+            "title": approval.title,
+            "risk_level": approval.risk_level.value,
+            "workspace": approval.workspace or "",
+            "command_or_path": (approval.command_or_path or "")[:240],
+            "explanation": (approval.explanation or "")[:240],
+            "requires_confirmation": "true" if approval.requires_confirmation else "false",
+            "created_at": approval.created_at.isoformat(),
+            "expires_at": approval.expires_at.isoformat(),
+        }
+        msg = messaging.Message(
+            token=fcm_token,
+            data=data,
+            android=messaging.AndroidConfig(
+                priority="high",
+                ttl=90,
+            ),
+        )
+        return await asyncio.to_thread(messaging.send, msg, app=app)

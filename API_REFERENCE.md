@@ -19,6 +19,8 @@ All `/api/*` endpoints require:
 | `POST /api/calls/{call_id}/end` | Ends the call and terminates the ACP subprocess. |
 | `GET /api/calls/{call_id}/events` | Lists streamed `agent_update`, `prompt_result`, and `approval_request` events. |
 | `GET /api/calls/{call_id}/approvals` | Lists `ApprovalRequestRecord` items for the call. |
+| `GET /api/approvals` | Lists recent approval requests, including requests created outside a voice call. Supports `status_filter`, `call_id`, and `limit`. |
+| `POST /api/acp/prompt` | Queues an authenticated standalone prompt to the online Antigravity ACP session without starting a voice call. |
 | `POST /api/approvals/{approval_id}/decide` | Submits `{"decision": "approve" \| "reject", "option_id": "..."}`. Returns `409 Conflict` if already resolved. |
 
 ---
@@ -29,6 +31,10 @@ Authenticated via header `x-bridge-secret: <RP_BRIDGE_SECRET>`.
 
 - **Bridge → Backend:** `register`, `heartbeat`, `session_ready`, `session_error`, `agent_update`, `prompt_result`, `approval_request`.
 - **Backend → Bridge:** `registered`, `heartbeat_ack`, `start_session`, `prompt`, `cancel`, `approval_decision`, `end_session`.
+
+## 3. Android WebSocket (`/ws/client`)
+
+Authenticated with the client Bearer token and registered device ID. The backend sends an initial snapshot and then `bridge_status`, `incoming_call`, `approval_request`, and `approval_resolved` events. The app sends periodic `ping` frames. REST `GET /api/approvals` recovers history after reconnect.
 
 ---
 

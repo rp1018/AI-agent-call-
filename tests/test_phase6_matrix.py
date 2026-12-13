@@ -53,9 +53,15 @@ async def test_antigravity_unavailable_returns_503():
         })
         assert ws.receive_json()["type"] == "registered"
 
+        client.post(
+            "/api/devices/register",
+            headers={"Authorization": "Bearer tok", "X-Device-Id": "android-1"},
+            json={"device_id": "android-1"},
+        )
+
         res = client.post(
             "/api/calls/start",
-            headers={"Authorization": "Bearer tok"},
+            headers={"Authorization": "Bearer tok", "X-Device-Id": "android-1"},
             json={"device_id": "android-1"},
         )
         assert res.status_code == 503
@@ -86,6 +92,7 @@ async def test_repeated_calls_tool_failure_cleanup_and_perf(tmp_path: Path):
         rp_bridge_backend_ws_url=f"ws://127.0.0.1:{port}/ws/bridge",
         rp_allowed_workspaces=str(DISPOSABLE_WS),
         rp_default_workspace=str(DISPOSABLE_WS),
+        rp_enable_voice_agent=False,
         rp_audit_log_dir=str(tmp_path / "audit"),
         rp_acp_log_path=str(tmp_path / "acp_p6.log"),
     )
@@ -101,14 +108,19 @@ async def test_repeated_calls_tool_failure_cleanup_and_perf(tmp_path: Path):
 
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=20.0) as http:
-            for _ in range(50):
+            for _ in range(150):
                 try:
                     h = (await http.get("/health")).json()
                     if h["bridge_online"] and h["antigravity_ready"]:
                         break
                 except Exception:
                     pass
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(0.2)
+            assert (await http.get("/health")).json()["antigravity_ready"] is True
+
+            # Register device before starting calls
+            reg = await http.post("/api/devices/register", headers=headers, json={"device_id": "d1"})
+            assert reg.status_code == 200
 
             # Call 1: Start -> Tool failure on nonexistent file -> End
             c1 = (await http.post("/api/calls/start", headers=headers, json={"device_id": "d1"})).json()
@@ -181,7 +193,7 @@ async def test_repeated_calls_tool_failure_cleanup_and_perf(tmp_path: Path):
 
             await http.post(f"/api/calls/{call2_id}/end", headers=headers, json={"reason": "done_2"})
             await asyncio.sleep(0.5)
-            assert len(bridge.sessions) == 0
+            assert [k for k in bridge.sessions if k != "standalone"] == []
 
             rss_mb = proc.memory_info().rss / (1024 * 1024)
             cpu_pct = proc.cpu_percent(interval=0.2)

@@ -16,3 +16,5 @@
    - Duplicate decisions return `409 Conflict`; expired or cancelled requests automatically reject.
 6. **Secret Redaction & Audit Logging (`pc_bridge/redaction.py`, `pc_bridge/audit.py`):**
    - Redacts `Bearer` tokens, `sk-*`, `AIza*`, and sensitive env/key assignments from audit logs (`audit_logs/audit.jsonl`), `approval_request` payloads, and TTS speech output (`voice_agent/text_sanitizer.py`).
+   - Mobile approval decisions require the authenticated client token, registered device identity, matching pending approval ID, valid ACP option ID, and an unexpired request. High-risk approvals require a second confirmation in the app.
+   - Keep port 8000 on a trusted private network only. Do not configure router port forwarding or expose the backend directly to the public internet.

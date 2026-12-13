@@ -62,8 +62,10 @@ class IncomingCallPayload {
     if (callId.isEmpty || roomName.isEmpty) return null;
 
     final now = DateTime.now().toUtc();
-    final created = DateTime.tryParse(map['created_at']?.toString() ?? '') ?? now;
-    final expires = DateTime.tryParse(map['expires_at']?.toString() ?? '') ??
+    final created =
+        DateTime.tryParse(map['created_at']?.toString() ?? '') ?? now;
+    final expires =
+        DateTime.tryParse(map['expires_at']?.toString() ?? '') ??
         created.add(const Duration(seconds: 45));
 
     return IncomingCallPayload(
@@ -79,16 +81,16 @@ class IncomingCallPayload {
   }
 
   Map<String, dynamic> toJson() => {
-        'type': 'incoming_call',
-        'call_id': callId,
-        'room_name': roomName,
-        'bridge_id': bridgeId,
-        'caller_name': callerName,
-        'reason': reason,
-        'workspace': workspace,
-        'created_at': createdAt.toUtc().toIso8601String(),
-        'expires_at': expiresAt.toUtc().toIso8601String(),
-      };
+    'type': 'incoming_call',
+    'call_id': callId,
+    'room_name': roomName,
+    'bridge_id': bridgeId,
+    'caller_name': callerName,
+    'reason': reason,
+    'workspace': workspace,
+    'created_at': createdAt.toUtc().toIso8601String(),
+    'expires_at': expiresAt.toUtc().toIso8601String(),
+  };
 }
 
 enum ApprovalStatus {
@@ -135,12 +137,16 @@ class HealthResponse {
   final String status;
   final bool bridgeOnline;
   final bool antigravityReady;
+  final String connectionState;
+  final String? statusDetail;
   final int activeCalls;
 
   const HealthResponse({
     required this.status,
     required this.bridgeOnline,
     required this.antigravityReady,
+    this.connectionState = 'disconnected',
+    this.statusDetail,
     required this.activeCalls,
   });
 
@@ -149,6 +155,8 @@ class HealthResponse {
       status: (json['status'] ?? 'unknown').toString(),
       bridgeOnline: json['bridge_online'] == true,
       antigravityReady: json['antigravity_ready'] == true,
+      connectionState: (json['connection_state'] ?? 'disconnected').toString(),
+      statusDetail: json['status_detail']?.toString(),
       activeCalls: (json['active_calls'] as num?)?.toInt() ?? 0,
     );
   }
@@ -187,6 +195,8 @@ class BridgeStatusRecord {
   final String bridgeId;
   final bool online;
   final bool antigravityReady;
+  final String connectionState;
+  final String? statusDetail;
   final List<String> allowedWorkspaces;
   final String? defaultWorkspace;
   final DateTime? lastHeartbeat;
@@ -195,6 +205,8 @@ class BridgeStatusRecord {
     required this.bridgeId,
     required this.online,
     required this.antigravityReady,
+    this.connectionState = 'disconnected',
+    this.statusDetail,
     this.allowedWorkspaces = const [],
     this.defaultWorkspace,
     this.lastHeartbeat,
@@ -205,6 +217,8 @@ class BridgeStatusRecord {
       bridgeId: json['bridge_id'] as String,
       online: json['online'] == true,
       antigravityReady: json['antigravity_ready'] == true,
+      connectionState: (json['connection_state'] ?? 'disconnected').toString(),
+      statusDetail: json['status_detail']?.toString(),
       allowedWorkspaces: (json['allowed_workspaces'] as List<dynamic>? ?? [])
           .map((e) => e.toString())
           .toList(),
@@ -318,6 +332,12 @@ class ApprovalRequestRecord {
   final String toolName;
   final String title;
   final String kind;
+  final String source;
+  final String? workspace;
+  final String? commandOrPath;
+  final String explanation;
+  final String riskLevel;
+  final bool requiresConfirmation;
   final List<String> locations;
   final Map<String, dynamic> rawInput;
   final List<ApprovalOption> options;
@@ -333,6 +353,12 @@ class ApprovalRequestRecord {
     required this.toolName,
     required this.title,
     required this.kind,
+    this.source = 'call',
+    this.workspace,
+    this.commandOrPath,
+    this.explanation = '',
+    this.riskLevel = 'medium',
+    this.requiresConfirmation = false,
     this.locations = const [],
     this.rawInput = const {},
     this.options = const [],
@@ -351,6 +377,12 @@ class ApprovalRequestRecord {
       toolName: (json['tool_name'] ?? '').toString(),
       title: (json['title'] ?? 'Tool Permission').toString(),
       kind: (json['kind'] ?? 'tool').toString(),
+      source: (json['source'] ?? 'call').toString(),
+      workspace: json['workspace']?.toString(),
+      commandOrPath: json['command_or_path']?.toString(),
+      explanation: (json['explanation'] ?? '').toString(),
+      riskLevel: (json['risk_level'] ?? 'medium').toString(),
+      requiresConfirmation: json['requires_confirmation'] == true,
       locations: (json['locations'] as List<dynamic>? ?? [])
           .map((e) => e.toString())
           .toList(),
@@ -381,6 +413,12 @@ class ApprovalRequestRecord {
       toolName: toolName,
       title: title,
       kind: kind,
+      source: source,
+      workspace: workspace,
+      commandOrPath: commandOrPath,
+      explanation: explanation,
+      riskLevel: riskLevel,
+      requiresConfirmation: requiresConfirmation,
       locations: locations,
       rawInput: rawInput,
       options: options,

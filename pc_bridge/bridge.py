@@ -4,19 +4,61 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
+import psutil
 import websockets
+
+from backend.state import classify_approval_risk
 
 from .acp_client import AcpProcessClient, pick_runtime_option_id
 from .audit import AuditLogger
 from .config import BridgeSettings, get_bridge_settings
 from .redaction import redact_text, redact_value
 from .workspace_guard import WorkspaceGuard
+
+STANDALONE_SESSION_KEY = "standalone"
+
+
+class SingleInstanceLock:
+    """PID lock preventing duplicate PC Bridge daemons and orphaned ACP trees."""
+
+    def __init__(self, pid_file: str | Path):
+        self.pid_path = Path(pid_file)
+        self._acquired = False
+
+    def acquire(self) -> bool:
+        self.pid_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.pid_path.exists():
+            try:
+                existing_pid = int(self.pid_path.read_text(encoding="utf-8").strip())
+                if existing_pid != os.getpid() and psutil.pid_exists(existing_pid):
+                    proc = psutil.Process(existing_pid)
+                    cmdline = " ".join(proc.cmdline()).lower()
+                    if "pc_bridge.bridge" in cmdline:
+                        return False
+            except Exception:
+                pass
+        self.pid_path.write_text(str(os.getpid()), encoding="utf-8")
+        self._acquired = True
+        return True
+
+    def release(self):
+        if not self._acquired:
+            return
+        try:
+            if self.pid_path.exists():
+                val = self.pid_path.read_text(encoding="utf-8").strip()
+                if val == str(os.getpid()):
+                    self.pid_path.unlink()
+        except Exception:
+            pass
+        self._acquired = False
 
 
 @dataclass
@@ -25,6 +67,7 @@ class ManagedCallSession:
     workspace: Path
     acp_client: AcpProcessClient
     acp_session_id: str
+    is_standalone: bool = False
     prompt_task: asyncio.Task[None] | None = None
     pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = field(default_factory=dict)
     turn_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -41,40 +84,205 @@ class PcBridgeService:
         self.audit = AuditLogger(self.settings.rp_audit_log_dir)
 
         self.sessions: dict[str, ManagedCallSession] = {}
+        self._standalone_lock = asyncio.Lock()
         self._ws: Any = None
         self._ws_lock = asyncio.Lock()
         self._stop_event = asyncio.Event()
+        self._connection_state: str = "disconnected"
+        self._status_detail: str | None = None
+        self._acp_verified_ready: bool = False
+        self._health_task: asyncio.Task[None] | None = None
+
+    def is_executable_present(self) -> bool:
+        return shutil.which(self.settings.rp_agy_executable) is not None
+
+    def _is_any_acp_alive(self) -> bool:
+        return any(s.acp_client.is_alive for s in self.sessions.values())
 
     def is_antigravity_available(self) -> bool:
-        return shutil.which("agy") is not None
+        if not self.is_executable_present():
+            return False
+        if self.settings.rp_enable_standby_acp:
+            standalone = self.sessions.get(STANDALONE_SESSION_KEY)
+            if standalone is not None:
+                return standalone.acp_client.is_alive
+            return self._acp_verified_ready or self._is_any_acp_alive()
+        return True
+
+    def current_status_payload(self) -> dict[str, Any]:
+        exe_ok = self.is_executable_present()
+        acp_alive = self._is_any_acp_alive()
+        ready = self.is_antigravity_available()
+        state = self._connection_state
+        if not exe_ok or (self.settings.rp_enable_standby_acp and not ready and state == "connected"):
+            state = "antigravity_unavailable"
+            ready = False
+        active_calls = sum(1 for k in self.sessions if k != STANDALONE_SESSION_KEY)
+        return {
+            "antigravity_ready": ready,
+            "acp_alive": acp_alive,
+            "connection_state": state,
+            "status_detail": self._status_detail,
+            "active_sessions": active_calls,
+        }
 
     async def _send_ws(self, payload: dict[str, Any]):
         async with self._ws_lock:
             if self._ws is not None:
-                await self._ws.send(json.dumps(payload))
+                await self._ws.send(json.dumps(payload, default=str))
+
+    async def _push_status_update(self):
+        if self._ws is None:
+            return
+        try:
+            await self._send_ws({
+                "type": "heartbeat",
+                "bridge_id": self.settings.rp_bridge_id,
+                **self.current_status_payload(),
+            })
+        except Exception:
+            pass
+
+    async def _ensure_standalone_acp(self) -> ManagedCallSession | None:
+        if not self.settings.rp_enable_standby_acp:
+            return None
+        if not self.is_executable_present():
+            self._acp_verified_ready = False
+            self._connection_state = "antigravity_unavailable"
+            self._status_detail = f"Executable '{self.settings.rp_agy_executable}' not found"
+            return None
+
+        async with self._standalone_lock:
+            existing = self.sessions.get(STANDALONE_SESSION_KEY)
+            if existing and existing.acp_client.is_alive:
+                self._acp_verified_ready = True
+                if self._ws is not None:
+                    self._connection_state = "connected"
+                    self._status_detail = "Persistent ACP session active"
+                return existing
+
+            if existing is not None:
+                await existing.acp_client.close()
+                self.sessions.pop(STANDALONE_SESSION_KEY, None)
+                self.audit.record("standalone_acp_recovering")
+                if self._ws is not None:
+                    self._connection_state = "reconnecting"
+                    self._status_detail = "Recovering Antigravity ACP session"
+                    await self._push_status_update()
+
+            try:
+                ws_path = self.workspace_guard.validate_workspace(self.settings.rp_default_workspace)
+            except Exception as exc:
+                self._acp_verified_ready = False
+                self._connection_state = "error"
+                self._status_detail = f"Workspace invalid: {exc}"
+                self.audit.record("standalone_workspace_error", error=str(exc))
+                return None
+
+            async def on_update(acp_sid: str, update: dict[str, Any]):
+                await self._send_ws({
+                    "type": "agent_update",
+                    "call_id": STANDALONE_SESSION_KEY,
+                    "acp_session_id": acp_sid,
+                    "update": update,
+                })
+
+            async def on_permission(acp_sid: str, params: dict[str, Any]) -> dict[str, Any]:
+                return await self._await_remote_permission(
+                    STANDALONE_SESSION_KEY, acp_sid, params
+                )
+
+            client = AcpProcessClient(
+                cwd=ws_path,
+                workspace_guard=self.workspace_guard,
+                audit=self.audit,
+                executable=self.settings.rp_agy_executable,
+                log_file=Path(self.settings.rp_acp_log_path),
+                on_update=on_update,
+                on_permission_request=on_permission,
+            )
+            try:
+                await client.start()
+                await client.initialize()
+                acp_sid = await client.new_session(ws_path)
+            except Exception as exc:
+                await client.close()
+                self._acp_verified_ready = False
+                self._connection_state = "antigravity_unavailable"
+                self._status_detail = f"ACP startup failed: {exc}"
+                self.audit.record("standalone_acp_start_failed", error=str(exc))
+                await self._push_status_update()
+                return None
+
+            sess = ManagedCallSession(
+                call_id=STANDALONE_SESSION_KEY,
+                workspace=ws_path,
+                acp_client=client,
+                acp_session_id=acp_sid,
+                is_standalone=True,
+            )
+            self.sessions[STANDALONE_SESSION_KEY] = sess
+            self._acp_verified_ready = True
+            self._connection_state = "connected" if self._ws is not None else "connecting"
+            self._status_detail = "Persistent ACP session active"
+            self.audit.record(
+                "standalone_acp_ready",
+                acp_session_id=acp_sid,
+                workspace=str(ws_path),
+            )
+            await self._push_status_update()
+            return sess
+
+    async def _health_monitor_loop(self):
+        while not self._stop_event.is_set():
+            try:
+                await self._ensure_standalone_acp()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._connection_state = "error"
+                self._status_detail = str(exc)
+                self.audit.record("acp_health_monitor_error", error=str(exc))
+            await asyncio.sleep(5.0)
 
     async def run_forever(self):
-        """Maintain authenticated WebSocket connection to backend with exponential backoff."""
+        """Maintain authenticated WebSocket connection and persistent ACP session."""
+        if self.settings.rp_enable_standby_acp and (
+            self._health_task is None or self._health_task.done()
+        ):
+            self._health_task = asyncio.create_task(self._health_monitor_loop())
+
         backoff = 1.0
         while not self._stop_event.is_set():
             try:
+                self._connection_state = "connecting" if backoff <= 1.0 else "reconnecting"
                 await self._connect_and_serve()
                 backoff = 1.0
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                self._connection_state = "reconnecting"
+                self._status_detail = f"Backend unreachable: {exc}"
                 self.audit.record("bridge_connection_error", error=str(exc))
                 if self._stop_event.is_set():
                     break
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2.0, 30.0)
+        self._connection_state = "disconnected"
 
     async def stop(self):
         self._stop_event.set()
+        self._connection_state = "disconnected"
+        if self._health_task and not self._health_task.done():
+            self._health_task.cancel()
+            await asyncio.gather(self._health_task, return_exceptions=True)
         for call_id in list(self.sessions.keys()):
             await self._end_session(call_id, reason="bridge_shutdown")
         if self._ws is not None:
-            await self._ws.close()
+            try:
+                await self._ws.close()
+            except Exception:
+                pass
 
     async def _connect_and_serve(self):
         headers = {"x-bridge-secret": self.settings.rp_bridge_secret}
@@ -83,12 +291,23 @@ class PcBridgeService:
             additional_headers=headers,
         ) as ws:
             self._ws = ws
+            if self.is_antigravity_available():
+                self._connection_state = "connected"
+                self._status_detail = "Bridge & Antigravity ACP ready"
+            elif not self.is_executable_present():
+                self._connection_state = "antigravity_unavailable"
+                self._status_detail = f"Executable '{self.settings.rp_agy_executable}' missing"
+            else:
+                self._connection_state = "connecting"
+                self._status_detail = "Initializing Antigravity ACP"
+
+            status_fields = self.current_status_payload()
             await self._send_ws({
                 "type": "register",
                 "bridge_id": self.settings.rp_bridge_id,
-                "antigravity_ready": self.is_antigravity_available(),
                 "allowed_workspaces": self.allowed_workspaces,
                 "default_workspace": str(Path(self.settings.rp_default_workspace).resolve()),
+                **status_fields,
             })
             self.audit.record("bridge_connected", bridge_id=self.settings.rp_bridge_id)
 
@@ -99,7 +318,10 @@ class PcBridgeService:
                     await self._handle_backend_message(msg)
             finally:
                 hb_task.cancel()
+                await asyncio.gather(hb_task, return_exceptions=True)
                 self._ws = None
+                if not self._stop_event.is_set():
+                    self._connection_state = "reconnecting"
 
     async def _heartbeat_loop(self):
         while not self._stop_event.is_set():
@@ -107,7 +329,7 @@ class PcBridgeService:
             await self._send_ws({
                 "type": "heartbeat",
                 "bridge_id": self.settings.rp_bridge_id,
-                "antigravity_ready": self.is_antigravity_available(),
+                **self.current_status_payload(),
             })
 
     async def _handle_backend_message(self, msg: dict[str, Any]):
@@ -124,6 +346,11 @@ class PcBridgeService:
             )
         elif msg_type == "prompt":
             await self._handle_prompt(call_id, str(msg.get("text", "")))
+        elif msg_type == "standalone_prompt":
+            await self._handle_standalone_prompt(
+                task_id=str(msg.get("task_id", "")),
+                text=str(msg.get("text", "")),
+            )
         elif msg_type == "cancel":
             await self._handle_cancel(call_id)
         elif msg_type == "approval_decision":
@@ -189,6 +416,7 @@ class PcBridgeService:
             cwd=ws_path,
             workspace_guard=self.workspace_guard,
             audit=self.audit,
+            executable=self.settings.rp_agy_executable,
             log_file=Path(self.settings.rp_acp_log_path),
             on_update=on_update,
             on_permission_request=on_permission,
@@ -266,6 +494,16 @@ class PcBridgeService:
         raw_input = redact_value(tool_call.get("rawInput") or tool_call.get("args") or {})
         tool_name = str(tool_call.get("name") or "")
         title = redact_text(str(tool_call.get("title") or tool_name or "Tool Permission"))
+        kind = str(tool_call.get("kind") or "")
+        risk_level, requires_confirmation, command_or_path, explanation = classify_approval_risk(
+            tool_name=tool_name,
+            title=title,
+            kind=kind,
+            locations=locations,
+            raw_input=raw_input,
+        )
+        source = "standalone" if sess.is_standalone else "call"
+        workspace_str = str(sess.workspace)
 
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         sess.pending_approvals[approval_id] = fut
@@ -274,18 +512,27 @@ class PcBridgeService:
             "approval_requested",
             approval_id=approval_id,
             call_id=call_id,
+            source=source,
             acp_session_id=acp_session_id,
             tool_name=tool_name,
             title=title,
+            risk_level=risk_level.value,
+            workspace=workspace_str,
             locations=locations,
         )
         await self._send_ws({
             "type": "approval_request",
             "approval_id": approval_id,
             "call_id": call_id,
+            "source": source,
+            "workspace": workspace_str,
+            "command_or_path": redact_text(command_or_path or ""),
+            "explanation": explanation,
+            "risk_level": risk_level.value,
+            "requires_confirmation": requires_confirmation,
             "tool_name": tool_name,
             "title": title,
-            "kind": tool_call.get("kind") or "",
+            "kind": kind,
             "locations": locations,
             "raw_input": raw_input,
             "options": options,
@@ -295,9 +542,16 @@ class PcBridgeService:
                 "approval_request",
                 {
                     "approval_id": approval_id,
+                    "call_id": call_id,
+                    "source": source,
+                    "workspace": workspace_str,
+                    "command_or_path": redact_text(command_or_path or ""),
+                    "explanation": explanation,
+                    "risk_level": risk_level.value,
+                    "requires_confirmation": requires_confirmation,
                     "tool_name": tool_name,
                     "title": title,
-                    "kind": tool_call.get("kind") or "",
+                    "kind": kind,
                     "locations": locations,
                     "raw_input": raw_input,
                     "options": options,
@@ -357,10 +611,56 @@ class PcBridgeService:
     ):
         sess = self.sessions.get(call_id)
         if not sess:
+            for candidate in self.sessions.values():
+                if approval_id in candidate.pending_approvals:
+                    sess = candidate
+                    break
+        if not sess:
             return
         fut = sess.pending_approvals.get(approval_id)
         if fut and not fut.done():
             fut.set_result({"decision": decision, "option_id": option_id})
+
+    async def _handle_standalone_prompt(self, *, task_id: str, text: str):
+        sess = await self._ensure_standalone_acp()
+        if not sess:
+            await self._send_ws({
+                "type": "standalone_result",
+                "call_id": STANDALONE_SESSION_KEY,
+                "task_id": task_id,
+                "error": "Persistent Antigravity ACP session is unavailable.",
+            })
+            return
+
+        async def run_standalone():
+            async with sess.turn_lock:
+                self.audit.record(
+                    "standalone_prompt_received",
+                    task_id=task_id,
+                    text_length=len(text),
+                )
+                try:
+                    res = await sess.acp_client.prompt(sess.acp_session_id, text)
+                    await self._send_ws({
+                        "type": "standalone_result",
+                        "call_id": STANDALONE_SESSION_KEY,
+                        "task_id": task_id,
+                        "result": res,
+                    })
+                except Exception as exc:
+                    self.audit.record(
+                        "standalone_prompt_error",
+                        task_id=task_id,
+                        error=str(exc),
+                    )
+                    await self._send_ws({
+                        "type": "standalone_result",
+                        "call_id": STANDALONE_SESSION_KEY,
+                        "task_id": task_id,
+                        "error": str(exc),
+                    })
+
+        sess.prompt_task = asyncio.create_task(run_standalone())
 
     async def _handle_prompt(self, call_id: str, text: str):
         sess = self.sessions.get(call_id)
@@ -466,11 +766,20 @@ class PcBridgeService:
 
 
 async def main():
-    service = PcBridgeService()
+    settings = get_bridge_settings()
+    lock = SingleInstanceLock(settings.rp_bridge_pid_file)
+    if not lock.acquire():
+        print("RP CALL PC Bridge is already running (singleton lock held); exiting.")
+        return
+
+    service = PcBridgeService(settings)
     try:
         await service.run_forever()
     finally:
-        await service.stop()
+        try:
+            await service.stop()
+        finally:
+            lock.release()
 
 
 if __name__ == "__main__":

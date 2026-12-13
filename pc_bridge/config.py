@@ -22,8 +22,11 @@ class BridgeSettings(BaseSettings):
     rp_approval_timeout_seconds: int = 90
     rp_heartbeat_interval_seconds: int = 5
     rp_enable_voice_agent: bool = False
+    rp_enable_standby_acp: bool = True
+    rp_agy_executable: str = "agy"
     rp_audit_log_dir: str = r"D:\RP\RP test project\rp call\audit_logs"
     rp_acp_log_path: str = r"D:\RP\RP test project\rp call\acp_bridge.log"
+    rp_bridge_pid_file: str = r"D:\RP\RP test project\rp call\audit_logs\pc_bridge.pid"
 
     def parsed_allowed_workspaces(self) -> list[str]:
         raw = self.rp_allowed_workspaces.replace(";", ",")

@@ -138,8 +138,9 @@ class ApiService {
     required AppConfig config,
     required String callId,
   }) async {
-    final uri =
-        Uri.parse('${config.normalizedBaseUrl}/api/calls/$callId/answer');
+    final uri = Uri.parse(
+      '${config.normalizedBaseUrl}/api/calls/$callId/answer',
+    );
     final res = await _send(
       () => _client
           .post(
@@ -157,8 +158,9 @@ class ApiService {
     required String callId,
     String reason = 'declined_by_user',
   }) async {
-    final uri =
-        Uri.parse('${config.normalizedBaseUrl}/api/calls/$callId/decline');
+    final uri = Uri.parse(
+      '${config.normalizedBaseUrl}/api/calls/$callId/decline',
+    );
     final res = await _send(
       () => _client
           .post(
@@ -202,8 +204,9 @@ class ApiService {
     required String callId,
     required String text,
   }) async {
-    final uri =
-        Uri.parse('${config.normalizedBaseUrl}/api/calls/$callId/prompt');
+    final uri = Uri.parse(
+      '${config.normalizedBaseUrl}/api/calls/$callId/prompt',
+    );
     await _send(
       () => _client
           .post(
@@ -219,8 +222,9 @@ class ApiService {
     required AppConfig config,
     required String callId,
   }) async {
-    final uri =
-        Uri.parse('${config.normalizedBaseUrl}/api/calls/$callId/cancel');
+    final uri = Uri.parse(
+      '${config.normalizedBaseUrl}/api/calls/$callId/cancel',
+    );
     await _send(
       () => _client.post(uri, headers: _headers(config)).timeout(_timeout),
     );
@@ -251,8 +255,9 @@ class ApiService {
     required AppConfig config,
     required String callId,
   }) async {
-    final uri =
-        Uri.parse('${config.normalizedBaseUrl}/api/calls/$callId/events');
+    final uri = Uri.parse(
+      '${config.normalizedBaseUrl}/api/calls/$callId/events',
+    );
     final res = await _send(
       () => _client.get(uri, headers: _headers(config)).timeout(_timeout),
     );
@@ -261,10 +266,11 @@ class ApiService {
 
   Future<List<ApprovalRequestRecord>> listApprovals({
     required AppConfig config,
-    required String callId,
+    String? callId,
   }) async {
-    final uri =
-        Uri.parse('${config.normalizedBaseUrl}/api/calls/$callId/approvals');
+    final uri = callId == null
+        ? Uri.parse('${config.normalizedBaseUrl}/api/approvals')
+        : Uri.parse('${config.normalizedBaseUrl}/api/calls/$callId/approvals');
     final res = await _send(
       () => _client.get(uri, headers: _headers(config)).timeout(_timeout),
     );
@@ -310,10 +316,7 @@ class ApiService {
         message: 'Network unavailable.',
       );
     } on TimeoutException {
-      throw const AppException(
-        code: 'timeout',
-        message: 'Request timed out.',
-      );
+      throw const AppException(code: 'timeout', message: 'Request timed out.');
     }
   }
 
@@ -334,7 +337,9 @@ class ApiService {
   }
 
   AppException _toException(int statusCode, Map<String, dynamic> body) {
-    final detail = (body['detail'] ?? body['message'] ?? 'Request failed ($statusCode)').toString();
+    final detail =
+        (body['detail'] ?? body['message'] ?? 'Request failed ($statusCode)')
+            .toString();
     if (statusCode == 401) {
       return AppException(
         code: 'unauthorized',

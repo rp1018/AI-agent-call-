@@ -44,6 +44,7 @@ class AcpProcessClient:
         cwd: Path,
         workspace_guard: WorkspaceGuard,
         audit: AuditLogger,
+        executable: str = "agy",
         log_file: Path | None = None,
         on_update: UpdateCallback | None = None,
         on_permission_request: PermissionCallback | None = None,
@@ -51,6 +52,7 @@ class AcpProcessClient:
         self.cwd = cwd
         self.workspace_guard = workspace_guard
         self.audit = audit
+        self.executable = executable
         self.log_file = log_file
         self.on_update = on_update
         self.on_permission_request = on_permission_request
@@ -67,7 +69,7 @@ class AcpProcessClient:
         return self.proc is not None and self.proc.returncode is None
 
     async def start(self):
-        cmd = ["agy", "acp", "--stdio"]
+        cmd = [self.executable, "acp", "--stdio"]
         if self.log_file:
             cmd.extend(["--log-file", str(self.log_file)])
 
@@ -274,7 +276,11 @@ class AcpProcessClient:
                 await asyncio.wait_for(self.proc.wait(), timeout=5.0)
             except asyncio.TimeoutError:
                 self.proc.terminate()
-                await self.proc.wait()
+                try:
+                    await asyncio.wait_for(self.proc.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    self.proc.kill()
+                    await self.proc.wait()
         for task in (self._reader_task, self._stderr_task):
             if task and not task.done():
                 task.cancel()

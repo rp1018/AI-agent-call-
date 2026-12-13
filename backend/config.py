@@ -25,6 +25,7 @@ class BackendSettings(BaseSettings):
     approval_ttl_seconds: int = 90
     outbound_call_ttl_seconds: int = 45
     firebase_credentials_path: str | None = None
+    rp_audit_log_dir: str = r"D:\RP\RP test project\rp call\audit_logs"
 
 
 @lru_cache

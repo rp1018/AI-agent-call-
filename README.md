@@ -26,6 +26,8 @@ LiveKit Room ◄──────────────► Windows PC Bridge 
 
 ---
 
+RP CALL keeps Antigravity connected through a persistent authenticated PC Bridge and standby ACP session. The Android app can receive PC-initiated calls and approve or reject ACP permission requests while no voice call is active. See `SETUP.md` for Windows startup and Firebase setup.
+
 ## Repository Structure
 
 ```text

@@ -74,42 +74,41 @@ class _TestVoiceService implements VoiceTransportService {
 }
 
 ApiService _mockApi() => ApiService(
-      client: MockClient((request) async {
-        if (request.url.path == '/health') {
-          return http.Response(
-            jsonEncode({
-              'status': 'ok',
-              'bridge_online': true,
-              'antigravity_ready': true,
-              'active_calls': 0,
-            }),
-            200,
-          );
-        }
-        return http.Response('[]', 200);
-      }),
-    );
+  client: MockClient((request) async {
+    if (request.url.path == '/health') {
+      return http.Response(
+        jsonEncode({
+          'status': 'ok',
+          'bridge_online': true,
+          'antigravity_ready': true,
+          'active_calls': 0,
+        }),
+        200,
+      );
+    }
+    return http.Response('[]', 200);
+  }),
+);
 
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('HomeScreen renders RP CALL status and Call Antigravity button',
-      (tester) async {
+  testWidgets('HomeScreen renders RP CALL status and Call Antigravity button', (
+    tester,
+  ) async {
     final voice = _TestVoiceService();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           secureStorageProvider.overrideWithValue(
-              SecureStorageService(store: _TestSecureStore())),
+            SecureStorageService(store: _TestSecureStore()),
+          ),
           apiServiceProvider.overrideWithValue(_mockApi()),
           liveKitServiceProvider.overrideWithValue(voice),
         ],
-        child: MaterialApp(
-          theme: AppTheme.darkTheme,
-          home: const HomeScreen(),
-        ),
+        child: MaterialApp(theme: AppTheme.darkTheme, home: const HomeScreen()),
       ),
     );
     await tester.pump();
@@ -117,65 +116,76 @@ void main() {
     expect(find.text('RP CALL'), findsOneWidget);
     expect(find.text('System Status'), findsOneWidget);
     expect(find.text('Call Antigravity'), findsOneWidget);
+    expect(find.text('Approvals'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Recent Calls'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Recent Calls'), findsOneWidget);
 
     voice.dispose();
   });
 
-  testWidgets('ActiveCallScreen renders transcripts, task progress, and ApprovalCard',
-      (tester) async {
-    final voice = _TestVoiceService();
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          secureStorageProvider.overrideWithValue(
-              SecureStorageService(store: _TestSecureStore())),
-          apiServiceProvider.overrideWithValue(_mockApi()),
-          liveKitServiceProvider.overrideWithValue(voice),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.darkTheme,
-          home: const ActiveCallScreen(),
+  testWidgets(
+    'ActiveCallScreen renders transcripts, task progress, and ApprovalCard',
+    (tester) async {
+      final voice = _TestVoiceService();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            secureStorageProvider.overrideWithValue(
+              SecureStorageService(store: _TestSecureStore()),
+            ),
+            apiServiceProvider.overrideWithValue(_mockApi()),
+            liveKitServiceProvider.overrideWithValue(voice),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: const ActiveCallScreen(),
+          ),
         ),
-      ),
-    );
+      );
 
-    final element = tester.element(find.byType(ActiveCallScreen));
-    final container = ProviderScope.containerOf(element);
-    await tester.runAsync(() async {
-      await container.read(appControllerProvider.notifier).bootstrap(checkMic: false);
-    });
+      final element = tester.element(find.byType(ActiveCallScreen));
+      final container = ProviderScope.containerOf(element);
+      await tester.runAsync(() async {
+        await container
+            .read(appControllerProvider.notifier)
+            .bootstrap(checkMic: false);
+      });
 
-    voice.emitData({
-      'type': 'transcript',
-      'speaker': 'user',
-      'text': 'Fix the test',
-      'is_final': true,
-    });
-    voice.emitData({
-      'type': 'task_progress',
-      'tool_call_id': 't1',
-      'title': 'Edit main.dart',
-      'kind': 'edit',
-      'status': 'in_progress',
-    });
-    voice.emitData({
-      'type': 'approval_request',
-      'approval_id': 'appr-1',
-      'call_id': 'c1',
-      'tool_name': 'write_file',
-      'title': 'Modify main.dart',
-      'kind': 'edit',
-      'locations': ['lib/main.dart'],
-    });
-    await tester.pump();
+      voice.emitData({
+        'type': 'transcript',
+        'speaker': 'user',
+        'text': 'Fix the test',
+        'is_final': true,
+      });
+      voice.emitData({
+        'type': 'task_progress',
+        'tool_call_id': 't1',
+        'title': 'Edit main.dart',
+        'kind': 'edit',
+        'status': 'in_progress',
+      });
+      voice.emitData({
+        'type': 'approval_request',
+        'approval_id': 'appr-1',
+        'call_id': 'c1',
+        'tool_name': 'write_file',
+        'title': 'Modify main.dart',
+        'kind': 'edit',
+        'locations': ['lib/main.dart'],
+      });
+      await tester.pump();
 
-    expect(find.text('Fix the test'), findsOneWidget);
-    expect(find.text('Edit main.dart'), findsOneWidget);
-    expect(find.text('Modify main.dart'), findsOneWidget);
-    expect(find.text('Approve'), findsOneWidget);
-    expect(find.text('Reject'), findsOneWidget);
+      expect(find.text('Fix the test'), findsOneWidget);
+      expect(find.text('Edit main.dart'), findsOneWidget);
+      expect(find.text('Modify main.dart'), findsOneWidget);
+      expect(find.text('Approve'), findsOneWidget);
+      expect(find.text('Reject'), findsOneWidget);
 
-    voice.dispose();
-  });
+      voice.dispose();
+    },
+  );
 }

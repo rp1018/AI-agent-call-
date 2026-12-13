@@ -24,12 +24,10 @@ DISPOSABLE_WS = Path(r"D:\RP\RP test project\rp call\poc\disposable_ws")
 
 def test_text_sanitizer_strips_markdown_and_noise():
     raw = (
-        'Note that claude-mem cannot save memories right now (missing login), '
-        'and [sample.txt](file:///D:/test/sample.txt) contains `hello`.\n'
+        'Inspecting [sample.txt](file:///D:/test/sample.txt) which contains `hello`.\n'
         '```python\nprint("hi")\n```'
     )
     cleaned = sanitize_for_speech(raw)
-    assert "claude-mem" not in cleaned
     assert "file:///" not in cleaned
     assert "sample.txt" in cleaned
     assert "hello" in cleaned

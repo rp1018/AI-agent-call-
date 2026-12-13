@@ -68,6 +68,8 @@ Required variables:
 | `RP_ALLOWED_WORKSPACES` | Semicolon- or comma-separated list of approved local directories |
 | `RP_DEFAULT_WORKSPACE` | Default workspace path for new calls |
 | `RP_ENABLE_VOICE_AGENT` | Set `true` to enable LiveKit `VoiceCallRunner` on the PC Bridge |
+| `RP_ENABLE_STANDBY_ACP` | Keep an authenticated Antigravity ACP session available while no voice call is active (default `true`) |
+| `RP_AGY_EXECUTABLE` | Antigravity CLI executable path/name (default `agy`) |
 
 ---
 
@@ -86,6 +88,16 @@ cd "D:\RP\RP test project\rp call"
 ```
 
 ---
+
+### Start at Windows sign-in
+
+The bridge maintains an authenticated backend WebSocket, reconnects after interruptions, monitors ACP health, and recovers its standby ACP session. To install a per-user Task Scheduler task that starts the backend and bridge at sign-in, run PowerShell from the project directory:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install_startup.ps1
+```
+
+To start both services manually in hidden windows, run `.\scripts\start_rp_call.ps1`. Remove the scheduled task with `Unregister-ScheduledTask -TaskName 'RP CALL Backend and PC Bridge' -Confirm:$false`. The launcher binds the backend to the PC network interfaces for Wi-Fi phones; keep Windows Firewall scoped to a trusted private network and do not forward port 8000 from your router or expose it publicly.
 
 ## 7. Building & Installing the Android App
 
@@ -125,7 +137,7 @@ flutter build apk --target-platform android-arm64 --release
 
 ---
 
-## 9. Known Limitations & `claude-mem` Note
+## 9. Known Limitations
 
-- **Optional `claude-mem` warning:** If `claude-mem` is enabled globally without a Claude Code login, Antigravity may emit a `claude-mem outage` notice. Disable it via `agy mcp disable claude-mem`; `voice_agent/text_sanitizer.py` also strips this notice before TTS playback.
-- **In-memory backend state:** Restarting `uvicorn` clears registered devices and active calls; tap **Save & Register Device** again after a backend restart.
+- **In-memory backend state:** Restarting `uvicorn` clears registered devices and active calls; tap **Save & Register Device** again after a backend restart (or use `/ws/client` auto-reconnect registration).
+- The Android app uses the authenticated WebSocket for immediate approval events while connected and REST polling/history refresh to recover after network loss. Background push delivery requires Firebase Android configuration and Admin SDK credentials.

@@ -161,8 +161,6 @@ class _AntigravityLLMStream(llm.LLMStream):
                 return
             if not force and ("](" in pending_buf and ")" not in pending_buf.split("](", 1)[1]):
                 return
-            if not force and pending_buf.startswith("Note that claude-mem") and ")" not in pending_buf:
-                return
 
             spoken = sanitize_for_speech(pending_buf)
             pending_buf = ""

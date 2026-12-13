@@ -36,7 +36,7 @@
 - **State Management:** Riverpod (`AppController` in `lib/features/call_state/call_controller.dart`).
 - **Secure Storage:** `flutter_secure_storage` stores `backendUrl`, `apiAuthToken`, `userId`, `deviceId`, and `deviceName`. LiveKit API secrets are **never** embedded in the APK.
 - **UI Screens:**
-  - `HomeScreen`: System readiness (Backend, PC Bridge, Antigravity ACP, Microphone), **Call Antigravity** CTA, and recent call history.
+  - `HomeScreen`: System readiness, call controls, pending approvals, and approval history, including off-call approvals.
   - `ActiveCallScreen`: Call timer, LiveKit connection status, `Listening`/`Thinking`/`Speaking` badge, streaming transcript, horizontal `task_progress` strip, Mute, Speaker, Cancel Task, and End Call.
   - `ApprovalCard`: Explicit **Approve** / **Reject** UI displaying `toolName`, `title`, affected `locations`, and `CommandLine` (when present).
   - `SettingsScreen`: Backend URL, obscured Bearer token, device registration, mic permission controls, and troubleshooting status.
@@ -46,9 +46,11 @@
 - Validates the Windows PC Bridge via `x-bridge-secret` on `/ws/bridge`.
 - Mints room-scoped, short-lived HS256 LiveKit JWTs (`backend/livekit_tokens.py`).
 - Manages call state, approval records, and duplicate-approval protection (`409 Conflict`).
+- Maintains authenticated Android WebSocket snapshots/events and sweeps expired calls and approvals, rejecting timed-out ACP requests.
 
 ### C. Windows PC Bridge (`pc_bridge/`)
 - Connects outbound to the Backend over `/ws/bridge` (no inbound public ports required on the PC).
+- Keeps a standby ACP session, reports verified ACP readiness, and recovers after ACP or network termination.
 - Spawns and manages `agy acp --stdio` per call (`pc_bridge/acp_client.py`) with a 16 MB stdout line buffer to accommodate large `available_commands_update` payloads.
 - Enforces workspace boundaries (`pc_bridge/workspace_guard.py`), redacts secrets (`pc_bridge/redaction.py`), and writes append-only JSONL audit logs (`pc_bridge/audit.py`).
 

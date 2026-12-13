@@ -88,15 +88,24 @@ async def test_full_bridge_and_real_antigravity_acp_lifecycle(tmp_path: Path):
                 f.unlink()
 
         try:
-            # 1. Wait for bridge registration
-            for _ in range(50):
+            # 1. Wait for bridge registration and standby ACP readiness
+            for _ in range(150):
                 h = (await http.get("/health")).json()
                 if h["bridge_online"] and h["antigravity_ready"]:
                     break
-                await asyncio.sleep(0.1)
-            assert (await http.get("/health")).json()["bridge_online"] is True
+                await asyncio.sleep(0.2)
+            h_ready = (await http.get("/health")).json()
+            assert h_ready["bridge_online"] is True
+            assert h_ready["antigravity_ready"] is True
 
-            # 2. Start call
+            # 2. Register device and start call
+            reg_res = await http.post(
+                "/api/devices/register",
+                headers=headers,
+                json={"device_id": "e2e-android"},
+            )
+            assert reg_res.status_code == 200
+
             start_res = await http.post(
                 "/api/calls/start",
                 headers=headers,

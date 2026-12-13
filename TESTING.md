@@ -9,6 +9,7 @@ cd "D:\RP\RP test project\rp call"
 
 ### Test Suites
 - `tests/test_backend.py`: Unauthorized REST/WS rejection (`401`/`4401`), device registration, PC offline (`503`), LiveKit HS256 JWT claims, runtime `optionId` picker, and duplicate approval (`409`).
+- Android approval UI syncs over authenticated `/ws/client` while connected and recovers history using `GET /api/approvals` after reconnect.
 - `tests/test_workspace_guard.py`: Approved workspace validation, `..` traversal rejection, and out-of-workspace tool arg blocking.
 - `tests/test_bridge_acp_e2e.py`: Full Backend ↔ WS PC Bridge ↔ real `agy acp --stdio` lifecycle (read, approved write, rejected write, multi-turn recall, `session/cancel`, WS reconnect recovery, `audit.jsonl`).
 - `tests/test_voice_pipeline.py`: Text sanitization, Piper TTS → `faster-whisper` (`base`) round-trip, Silero VAD, error handling, and E2E audio → STT → `AntigravityLLM` → real `agy acp` → Piper TTS + interruption.

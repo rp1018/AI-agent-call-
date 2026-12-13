@@ -26,3 +26,10 @@
 
 ## [0.1.0] — Phase 1: Antigravity Integration POC
 - Verified `agy acp --stdio` and persistent `stream-json` in `poc/`.
+# Unreleased
+
+- Added a persistent Antigravity ACP standby session with health recovery, bridge status reporting, and a singleton bridge lock.
+- Added authenticated PC-initiated call signaling and off-call approval synchronization, expiration handling, and risk details.
+- Added Android off-call approval inbox/history, authenticated WebSocket reconnect, approval polling recovery, and explicit confirmation for high-risk actions.
+- Added per-user Windows sign-in startup scripts and removed obsolete claude-mem speech handling and setup note.
+
