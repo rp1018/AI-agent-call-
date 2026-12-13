@@ -85,6 +85,8 @@ class PcBridgeService:
 
         self.sessions: dict[str, ManagedCallSession] = {}
         self._standalone_lock = asyncio.Lock()
+        self._starting_calls: set[str] = set()
+        self._session_tasks: dict[str, asyncio.Task[None]] = {}
         self._ws: Any = None
         self._ws_lock = asyncio.Lock()
         self._stop_event = asyncio.Event()
@@ -337,13 +339,34 @@ class PcBridgeService:
         call_id = str(msg.get("call_id", ""))
 
         if msg_type == "start_session":
-            await self._start_session(
-                call_id,
-                msg.get("workspace"),
-                livekit_url=msg.get("livekit_url"),
-                agent_token=msg.get("agent_token"),
-                initial_greeting=msg.get("initial_greeting"),
-            )
+            if call_id in self.sessions or call_id in self._starting_calls:
+                self.audit.record("session_start_ignored_duplicate", call_id=call_id)
+                return
+            self._starting_calls.add(call_id)
+
+            async def _run_start():
+                try:
+                    await self._start_session(
+                        call_id,
+                        msg.get("workspace"),
+                        livekit_url=msg.get("livekit_url"),
+                        agent_token=msg.get("agent_token"),
+                        initial_greeting=msg.get("initial_greeting"),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.audit.record("session_start_unhandled_error", call_id=call_id, error=str(exc))
+                    await self._send_ws({
+                        "type": "session_error",
+                        "call_id": call_id,
+                        "error": str(exc),
+                    })
+                finally:
+                    self._starting_calls.discard(call_id)
+                    self._session_tasks.pop(call_id, None)
+
+            self._session_tasks[call_id] = asyncio.create_task(_run_start())
         elif msg_type == "prompt":
             await self._handle_prompt(call_id, str(msg.get("text", "")))
         elif msg_type == "standalone_prompt":
@@ -361,6 +384,11 @@ class PcBridgeService:
                 option_id=msg.get("option_id"),
             )
         elif msg_type == "end_session":
+            start_task = self._session_tasks.pop(call_id, None)
+            if start_task and not start_task.done():
+                start_task.cancel()
+                await asyncio.gather(start_task, return_exceptions=True)
+            self._starting_calls.discard(call_id)
             await self._end_session(call_id, reason=str(msg.get("reason", "ended")))
         elif msg_type == "outbound_call_declined":
             self.audit.record(
