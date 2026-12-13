@@ -28,6 +28,13 @@
 - Verified `agy acp --stdio` and persistent `stream-json` in `poc/`.
 # Unreleased
 
+## Security hardening
+- Removed insecure default secrets in `backend/config.py`; added Pydantic `model_validator` enforcing >=32-character non-placeholder secrets (`rp_client_bearer_token`, `rp_bridge_secret`, `livekit_api_secret`) and relative `./audit_logs` default.
+- Scrubbed `.env.example` tokens/paths to placeholders and relative paths, and added token-generation and `RP_BACKEND_HOST` guidance.
+- Added `RP_ALLOW_REMOTE_PROMPT` (default `false`, returning `403` on `/api/acp/prompt`), removed `?token=` query-string WebSocket auth fallback, added `/ws/bridge` malformed-message `try/except` handling with safe `approval_id` validation, hardened `/api/calls/{call_id}/join` status and `device_id` checks, and added in-memory auth-failure rate limiting (`429`).
+- Expanded `.gitignore` for `.env.*`, service-account JSONs, `key.properties`, `google-services.json`, logs, and `audit_logs/`.
+- Documented trusted-LAN/Tailscale usage, Windows Firewall Private profile rule, secret rotation, and Android cleartext LAN configuration in `SECURITY.md` and `SETUP.md`.
+
 - Added a persistent Antigravity ACP standby session with health recovery, bridge status reporting, and a singleton bridge lock.
 - Added authenticated PC-initiated call signaling and off-call approval synchronization, expiration handling, and risk details.
 - Added Android off-call approval inbox/history, authenticated WebSocket reconnect, approval polling recovery, and explicit confirmation for high-risk actions.

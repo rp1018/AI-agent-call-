@@ -26,8 +26,8 @@ class FakeFcmSender:
 
 def _settings(ttl_s: int = 45) -> BackendSettings:
     return BackendSettings(
-        rp_client_bearer_token="client-tok",
-        rp_bridge_secret="bridge-sec",
+        rp_client_bearer_token="client-tok-minimum-32-chars-for-test",
+        rp_bridge_secret="bridge-sec-minimum-32-chars-for-test",
         livekit_url="wss://test.livekit.cloud",
         livekit_api_key="lk_key",
         livekit_api_secret="lk_secret_at_least_32_characters_long",
@@ -37,7 +37,7 @@ def _settings(ttl_s: int = 45) -> BackendSettings:
 
 def _client_headers() -> dict[str, str]:
     return {
-        "Authorization": "Bearer client-tok",
+        "Authorization": "Bearer client-tok-minimum-32-chars-for-test",
         "X-User-Id": "u1",
         "X-Device-Id": "android-1",
     }
@@ -49,7 +49,7 @@ def test_outbound_call_requires_auth_and_fcm_config():
 
     assert client.post("/api/calls/outbound", json={"reason": "hi"}).status_code == 401
 
-    with client.websocket_connect("/ws/bridge", headers={"x-bridge-secret": "bridge-sec"}) as ws:
+    with client.websocket_connect("/ws/bridge", headers={"x-bridge-secret": "bridge-sec-minimum-32-chars-for-test"}) as ws:
         ws.send_json({
             "type": "register",
             "bridge_id": "win-pc",
@@ -67,7 +67,7 @@ def test_outbound_call_requires_auth_and_fcm_config():
 
         res = client.post(
             "/api/calls/outbound",
-            headers={"x-bridge-secret": "bridge-sec"},
+            headers={"x-bridge-secret": "bridge-sec-minimum-32-chars-for-test"},
             json={"reason": "Build finished"},
         )
         assert res.status_code == 503
@@ -79,7 +79,7 @@ def test_outbound_call_answer_dedupe_and_decline():
     app = create_app(_settings(), fcm_sender=fcm)
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/bridge", headers={"x-bridge-secret": "bridge-sec"}) as ws:
+    with client.websocket_connect("/ws/bridge", headers={"x-bridge-secret": "bridge-sec-minimum-32-chars-for-test"}) as ws:
         ws.send_json({
             "type": "register",
             "bridge_id": "win-pc",
@@ -98,7 +98,7 @@ def test_outbound_call_answer_dedupe_and_decline():
         # 1. PC Bridge initiates outbound call
         out1 = client.post(
             "/api/calls/outbound",
-            headers={"x-bridge-secret": "bridge-sec"},
+            headers={"x-bridge-secret": "bridge-sec-minimum-32-chars-for-test"},
             json={"reason": "Tests failed"},
         )
         assert out1.status_code == 200
@@ -110,7 +110,7 @@ def test_outbound_call_answer_dedupe_and_decline():
         # 2. Duplicate outbound call while ringing -> 409
         dup = client.post(
             "/api/calls/outbound",
-            headers={"x-bridge-secret": "bridge-sec"},
+            headers={"x-bridge-secret": "bridge-sec-minimum-32-chars-for-test"},
             json={"reason": "Again"},
         )
         assert dup.status_code == 409
@@ -134,7 +134,7 @@ def test_outbound_call_answer_dedupe_and_decline():
         # 4. Outbound call 2 -> Android declines -> notifies PC bridge
         out2 = client.post(
             "/api/calls/outbound",
-            headers={"x-bridge-secret": "bridge-sec"},
+            headers={"x-bridge-secret": "bridge-sec-minimum-32-chars-for-test"},
             json={"reason": "Ready to review"},
         )
         assert out2.status_code == 200
@@ -157,7 +157,7 @@ def test_outbound_call_expired_returns_410():
     app = create_app(_settings(ttl_s=45), fcm_sender=fcm)
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/bridge", headers={"x-bridge-secret": "bridge-sec"}) as ws:
+    with client.websocket_connect("/ws/bridge", headers={"x-bridge-secret": "bridge-sec-minimum-32-chars-for-test"}) as ws:
         ws.send_json({
             "type": "register",
             "bridge_id": "win-pc",
@@ -174,7 +174,7 @@ def test_outbound_call_expired_returns_410():
 
         out = client.post(
             "/api/calls/outbound",
-            headers={"x-bridge-secret": "bridge-sec"},
+            headers={"x-bridge-secret": "bridge-sec-minimum-32-chars-for-test"},
             json={"reason": "Timeout check"},
         )
         call_id = out.json()["call_id"]

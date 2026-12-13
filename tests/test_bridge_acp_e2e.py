@@ -28,8 +28,8 @@ def _free_port() -> int:
 @pytest.mark.asyncio
 async def test_full_bridge_and_real_antigravity_acp_lifecycle(tmp_path: Path):
     port = _free_port()
-    client_token = "e2e-client-token"
-    bridge_secret = "e2e-bridge-secret"
+    client_token = "e2e-client-token-minimum-32-chars-ok"
+    bridge_secret = "e2e-bridge-secret-minimum-32-chars-ok"
 
     backend_cfg = BackendSettings(
         rp_backend_host="127.0.0.1",

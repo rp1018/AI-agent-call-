@@ -8,6 +8,8 @@ venv/
 # Secrets & env
 .env
 .env.local
+.env.*
+!.env.example
 *.key
 *.pem
 *.jks
@@ -15,7 +17,11 @@ venv/
 *.apk
 *.aab
 google-services.json
+android_app/android/app/google-services.json
+android_app/android/key.properties
 firebase-service-account.json
+firebase-service-account*.json
+*service-account*.json
 
 # Logs & runtime
 *.log

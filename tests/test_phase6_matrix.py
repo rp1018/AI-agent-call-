@@ -36,14 +36,17 @@ def _free_port() -> int:
 async def test_antigravity_unavailable_returns_503():
     from fastapi.testclient import TestClient
 
+    tok = "p6-tok-minimum-32-characters-long-ok"
+    bsec = "p6-bsec-minimum-32-characters-long-ok"
     settings = BackendSettings(
-        rp_client_bearer_token="tok",
-        rp_bridge_secret="bsec",
+        rp_client_bearer_token=tok,
+        rp_bridge_secret=bsec,
+        livekit_api_secret="lk_p6_secret_at_least_32_characters_long",
     )
     app = create_app(settings)
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/bridge", headers={"x-bridge-secret": "bsec"}) as ws:
+    with client.websocket_connect("/ws/bridge", headers={"x-bridge-secret": bsec}) as ws:
         ws.send_json({
             "type": "register",
             "bridge_id": "win-pc",
@@ -55,13 +58,13 @@ async def test_antigravity_unavailable_returns_503():
 
         client.post(
             "/api/devices/register",
-            headers={"Authorization": "Bearer tok", "X-Device-Id": "android-1"},
+            headers={"Authorization": f"Bearer {tok}", "X-Device-Id": "android-1"},
             json={"device_id": "android-1"},
         )
 
         res = client.post(
             "/api/calls/start",
-            headers={"Authorization": "Bearer tok", "X-Device-Id": "android-1"},
+            headers={"Authorization": f"Bearer {tok}", "X-Device-Id": "android-1"},
             json={"device_id": "android-1"},
         )
         assert res.status_code == 503
@@ -71,11 +74,13 @@ async def test_antigravity_unavailable_returns_503():
 @pytest.mark.asyncio
 async def test_repeated_calls_tool_failure_cleanup_and_perf(tmp_path: Path):
     port = _free_port()
+    p6_tok = "p6-tok-minimum-32-characters-long-ok"
+    p6_bsec = "p6-bsec-minimum-32-characters-long-ok"
     backend_cfg = BackendSettings(
         rp_backend_host="127.0.0.1",
         rp_backend_port=port,
-        rp_client_bearer_token="p6-tok",
-        rp_bridge_secret="p6-bsec",
+        rp_client_bearer_token=p6_tok,
+        rp_bridge_secret=p6_bsec,
         livekit_url="wss://test.livekit.cloud",
         livekit_api_key="lk_p6_key",
         livekit_api_secret="lk_p6_secret_at_least_32_characters_long",
@@ -85,10 +90,10 @@ async def test_repeated_calls_tool_failure_cleanup_and_perf(tmp_path: Path):
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
 
-    headers = {"Authorization": "Bearer p6-tok", "X-User-Id": "u1", "X-Device-Id": "d1"}
+    headers = {"Authorization": f"Bearer {p6_tok}", "X-User-Id": "u1", "X-Device-Id": "d1"}
     bridge_cfg = BridgeSettings(
         rp_bridge_id="p6-bridge",
-        rp_bridge_secret="p6-bsec",
+        rp_bridge_secret=p6_bsec,
         rp_bridge_backend_ws_url=f"ws://127.0.0.1:{port}/ws/bridge",
         rp_allowed_workspaces=str(DISPOSABLE_WS),
         rp_default_workspace=str(DISPOSABLE_WS),

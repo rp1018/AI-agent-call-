@@ -8,17 +8,22 @@ from backend.config import BackendSettings
 from pc_bridge.acp_client import pick_runtime_option_id
 
 
-def _make_settings() -> BackendSettings:
+TEST_CLIENT_TOKEN = "test-client-secret-minimum-32-chars-ok"
+TEST_BRIDGE_SECRET = "test-bridge-secret-minimum-32-chars-ok"
+
+
+def _make_settings(*, allow_remote_prompt: bool = False) -> BackendSettings:
     return BackendSettings(
-        rp_client_bearer_token="test-client-secret",
-        rp_bridge_secret="test-bridge-secret",
+        rp_client_bearer_token=TEST_CLIENT_TOKEN,
+        rp_bridge_secret=TEST_BRIDGE_SECRET,
+        rp_allow_remote_prompt=allow_remote_prompt,
         livekit_url="wss://test.livekit.cloud",
         livekit_api_key="lk_test_key",
         livekit_api_secret="lk_test_secret_at_least_32_characters_long",
     )
 
 
-def _auth_headers(token: str = "test-client-secret") -> dict[str, str]:
+def _auth_headers(token: str = TEST_CLIENT_TOKEN) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {token}",
         "X-User-Id": "user-1",
@@ -77,7 +82,7 @@ def test_bridge_ws_auth_heartbeat_livekit_jwt_and_approval_dedupe():
         pass
 
     with client.websocket_connect(
-        "/ws/bridge", headers={"x-bridge-secret": "test-bridge-secret"}
+        "/ws/bridge", headers={"x-bridge-secret": TEST_BRIDGE_SECRET}
     ) as ws:
         ws.send_json({
             "type": "register",
@@ -167,3 +172,145 @@ def test_runtime_option_id_picker():
     ]
     assert pick_runtime_option_id(options, "approve") == "custom-allow-id"
     assert pick_runtime_option_id(options, "reject") == "custom-reject-id"
+
+
+def test_config_validator_rejects_insecure_defaults_and_short_secrets():
+    import pytest
+    from pydantic import ValidationError
+
+    # Old default client token with "change-me"
+    with pytest.raises(ValidationError):
+        BackendSettings(
+            rp_client_bearer_token="dev-client-token-change-me",
+            rp_bridge_secret=TEST_BRIDGE_SECRET,
+            livekit_api_secret="lk_test_secret_at_least_32_characters_long",
+        )
+
+    # Old default bridge secret with "change-me"
+    with pytest.raises(ValidationError):
+        BackendSettings(
+            rp_client_bearer_token=TEST_CLIENT_TOKEN,
+            rp_bridge_secret="dev-bridge-secret-change-me",
+            livekit_api_secret="lk_test_secret_at_least_32_characters_long",
+        )
+
+    # Old default livekit_api_secret starting with "devsecret-"
+    with pytest.raises(ValidationError):
+        BackendSettings(
+            rp_client_bearer_token=TEST_CLIENT_TOKEN,
+            rp_bridge_secret=TEST_BRIDGE_SECRET,
+            livekit_api_secret="devsecret-minimum-32-chars-for-hs256",
+        )
+
+    # Short secrets (< 32 chars)
+    with pytest.raises(ValidationError):
+        BackendSettings(
+            rp_client_bearer_token="short",
+            rp_bridge_secret=TEST_BRIDGE_SECRET,
+            livekit_api_secret="lk_test_secret_at_least_32_characters_long",
+        )
+
+
+def test_acp_prompt_disabled_by_default_and_client_auth_only():
+    app = create_app(_make_settings(allow_remote_prompt=False))
+    client = TestClient(app)
+
+    # Default rp_allow_remote_prompt=False returns 403 for authenticated client
+    res = client.post("/api/acp/prompt", headers=_auth_headers(), json={"text": "hi"})
+    assert res.status_code == 403
+
+    # Bridge secret alone is rejected (require_client_auth only)
+    res_bridge = client.post(
+        "/api/acp/prompt",
+        headers={"x-bridge-secret": TEST_BRIDGE_SECRET},
+        json={"text": "hi"},
+    )
+    assert res_bridge.status_code == 401
+
+
+def test_ws_rejects_query_token_and_survives_malformed_bridge_messages():
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    app = create_app(_make_settings())
+    client = TestClient(app)
+    client.post("/api/devices/register", headers=_auth_headers(), json={"device_id": "pixel-8"})
+
+    # ?token= query param without header must be rejected on both /ws/client and /ws/bridge
+    with pytest.raises(WebSocketDisconnect) as exc_c:
+        with client.websocket_connect(f"/ws/client?token={TEST_CLIENT_TOKEN}&device_id=pixel-8"):
+            pass
+    assert exc_c.value.code == 4401
+
+    with pytest.raises(WebSocketDisconnect) as exc_b:
+        with client.websocket_connect(f"/ws/bridge?token={TEST_BRIDGE_SECRET}"):
+            pass
+    assert exc_b.value.code == 4401
+
+    # /ws/bridge survives malformed JSON and missing approval_id without dropping
+    with client.websocket_connect(
+        "/ws/bridge", headers={"x-bridge-secret": TEST_BRIDGE_SECRET}
+    ) as ws:
+        ws.send_json({
+            "type": "register",
+            "bridge_id": "win-pc",
+            "antigravity_ready": True,
+            "allowed_workspaces": [r"D:\RP\RP test project\rp call\poc\disposable_ws"],
+            "default_workspace": r"D:\RP\RP test project\rp call\poc\disposable_ws",
+        })
+        assert ws.receive_json()["type"] == "registered"
+
+        ws.send_text("{not-valid-json")
+        ws.send_json({"type": "approval_request", "call_id": "standalone"})
+        ws.send_json({"type": "heartbeat", "antigravity_ready": True})
+        assert ws.receive_json()["type"] == "heartbeat_ack"
+
+
+def test_join_call_rejects_terminal_statuses_and_unregistered_device():
+    from backend.models import CallStatus
+
+    app = create_app(_make_settings())
+    client = TestClient(app)
+
+    with client.websocket_connect(
+        "/ws/bridge", headers={"x-bridge-secret": TEST_BRIDGE_SECRET}
+    ) as ws:
+        ws.send_json({
+            "type": "register",
+            "bridge_id": "win-pc",
+            "antigravity_ready": True,
+            "allowed_workspaces": [r"D:\RP\RP test project\rp call\poc\disposable_ws"],
+            "default_workspace": r"D:\RP\RP test project\rp call\poc\disposable_ws",
+        })
+        assert ws.receive_json()["type"] == "registered"
+        client.post("/api/devices/register", headers=_auth_headers(), json={"device_id": "pixel-8"})
+        start = client.post("/api/calls/start", headers=_auth_headers(), json={"device_id": "pixel-8"})
+        call_id = start.json()["call_id"]
+
+        # Unregistered device_id rejected with 403
+        unreg = client.get(
+            f"/api/calls/{call_id}/join?device_id=unknown-dev",
+            headers=_auth_headers(),
+        )
+        assert unreg.status_code == 403
+
+        # Terminal statuses rejected with 409
+        for st in (CallStatus.ENDED, CallStatus.EXPIRED, CallStatus.FAILED, CallStatus.REJECTED):
+            app.state.store.calls[call_id].status = st
+            res = client.get(
+                f"/api/calls/{call_id}/join?device_id=pixel-8",
+                headers=_auth_headers(),
+            )
+            assert res.status_code == 409
+
+
+def test_auth_failure_rate_limit_returns_429():
+    app = create_app(_make_settings())
+    client = TestClient(app)
+
+    for _ in range(10):
+        r = client.get("/api/bridge/status", headers={"Authorization": "Bearer bad-token"})
+        assert r.status_code == 401
+
+    limited = client.get("/api/bridge/status", headers={"Authorization": "Bearer bad-token"})
+    assert limited.status_code == 429

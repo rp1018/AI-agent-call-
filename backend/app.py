@@ -10,11 +10,13 @@ from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import JSONResponse
 
 from pc_bridge.audit import AuditLogger
 
 from .auth import (
+    AuthRateLimiter,
     require_bridge_or_client_auth,
     require_client_auth,
     verify_bridge_token,
@@ -58,6 +60,7 @@ def create_app(
         approval_ttl_seconds=cfg.approval_ttl_seconds,
     )
     audit = AuditLogger(cfg.rp_audit_log_dir)
+    auth_limiter = AuthRateLimiter(max_failures=10, window_seconds=60.0)
 
     async def _broadcast_clients(
         payload: dict[str, Any],
@@ -172,6 +175,19 @@ def create_app(
         version="0.3.0",
         lifespan=lifespan,
     )
+
+    @app.middleware("http")
+    async def auth_failure_rate_limit_middleware(request: Request, call_next):
+        client_ip = request.client.host if request.client else "unknown"
+        if auth_limiter.is_limited(client_ip):
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={"detail": "Too many failed authentication attempts. Try again later."},
+            )
+        response = await call_next(request)
+        if response.status_code == status.HTTP_401_UNAUTHORIZED:
+            auth_limiter.record_failure(client_ip)
+        return response
     app.state.settings = cfg
     app.state.store = state
 
@@ -518,9 +534,23 @@ def create_app(
         session = state.calls.get(call_id)
         if not session:
             raise HTTPException(status_code=404, detail="Call session not found.")
-        if session.status == CallStatus.ENDED:
-            raise HTTPException(status_code=409, detail="Call session has already ended.")
-        identity = f"android-{device_id}"
+        if session.status in (
+            CallStatus.ENDED,
+            CallStatus.EXPIRED,
+            CallStatus.FAILED,
+            CallStatus.REJECTED,
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Call session cannot be joined in status '{session.status.value}'.",
+            )
+        clean_device_id = device_id.strip()
+        if not clean_device_id or clean_device_id not in state.devices:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Unknown or unregistered device_id.",
+            )
+        identity = f"android-{clean_device_id}"
         token = create_livekit_token(
             api_key=cfg.livekit_api_key,
             api_secret=cfg.livekit_api_secret,
@@ -598,8 +628,13 @@ def create_app(
     @app.post("/api/acp/prompt")
     async def send_standalone_prompt(
         req: StandalonePromptRequest,
-        auth: dict[str, str] = Depends(require_bridge_or_client_auth),
+        auth: dict[str, str] = Depends(require_client_auth),
     ) -> dict[str, str]:
+        if not cfg.rp_allow_remote_prompt:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Remote standalone ACP prompts are disabled (RP_ALLOW_REMOTE_PROMPT=false).",
+            )
         bridge = state.get_primary_online_bridge(req.bridge_id)
         if not bridge:
             raise HTTPException(
@@ -768,16 +803,17 @@ def create_app(
 
     @app.websocket("/ws/client")
     async def client_websocket(ws: WebSocket):
-        token = ws.headers.get("authorization") or ws.query_params.get("token")
+        client_ip = ws.client.host if ws.client else "unknown"
+        if auth_limiter.is_limited(client_ip):
+            await ws.close(code=4429, reason="Too many failed authentication attempts")
+            return
+        token = ws.headers.get("authorization")
         if not verify_client_token(token, cfg):
+            auth_limiter.record_failure(client_ip)
             await ws.close(code=4401, reason="Unauthorized client")
             return
 
-        device_id = (
-            ws.headers.get("x-device-id")
-            or ws.query_params.get("device_id")
-            or ""
-        ).strip()
+        device_id = (ws.headers.get("x-device-id") or "").strip()
         if not device_id or device_id not in state.devices:
             await ws.close(code=4403, reason="Unregistered device")
             return
@@ -832,8 +868,13 @@ def create_app(
 
     @app.websocket("/ws/bridge")
     async def bridge_websocket(ws: WebSocket):
-        token = ws.headers.get("x-bridge-secret") or ws.query_params.get("token")
+        client_ip = ws.client.host if ws.client else "unknown"
+        if auth_limiter.is_limited(client_ip):
+            await ws.close(code=4429, reason="Too many failed authentication attempts")
+            return
+        token = ws.headers.get("x-bridge-secret")
         if not verify_bridge_token(token, cfg):
+            auth_limiter.record_failure(client_ip)
             await ws.close(code=4401, reason="Unauthorized bridge")
             return
 
@@ -842,140 +883,149 @@ def create_app(
         try:
             while True:
                 raw = await ws.receive_text()
-                msg = json.loads(raw)
-                msg_type = msg.get("type")
+                try:
+                    msg = json.loads(raw)
+                    if not isinstance(msg, dict):
+                        raise ValueError("WebSocket message must be a JSON object")
+                    msg_type = msg.get("type")
 
-                if msg_type == "register":
-                    bridge_id = str(msg.get("bridge_id") or "win-pc-primary")
-                    _, previous_ws = state.register_bridge(
-                        bridge_id,
-                        ws,
-                        antigravity_ready=bool(msg.get("antigravity_ready", False)),
-                        allowed_workspaces=list(msg.get("allowed_workspaces", [])),
-                        default_workspace=msg.get("default_workspace"),
-                        connection_state=msg.get("connection_state"),
-                        acp_alive=msg.get("acp_alive"),
-                        status_detail=msg.get("status_detail"),
-                        active_sessions=int(msg.get("active_sessions", 0) or 0),
-                    )
-                    if previous_ws is not None:
-                        try:
-                            await previous_ws.close(code=4009, reason="Replaced by newer bridge session")
-                        except Exception:
-                            pass
-                    await ws.send_text(
-                        json.dumps({"type": "registered", "bridge_id": bridge_id})
-                    )
-                    await _broadcast_clients(
-                        {
-                            "type": "bridge_status",
-                            "bridges": [b.model_dump(mode="json") for b in state.list_effective_bridges()],
-                        }
-                    )
-
-                elif msg_type == "heartbeat" and bridge_id:
-                    state.update_bridge_heartbeat(
-                        bridge_id,
-                        antigravity_ready=msg.get("antigravity_ready"),
-                        connection_state=msg.get("connection_state"),
-                        acp_alive=msg.get("acp_alive"),
-                        status_detail=msg.get("status_detail"),
-                        active_sessions=msg.get("active_sessions"),
-                    )
-                    await ws.send_text(json.dumps({"type": "heartbeat_ack"}))
-                    await _broadcast_clients(
-                        {
-                            "type": "bridge_status",
-                            "bridges": [b.model_dump(mode="json") for b in state.list_effective_bridges()],
-                        }
-                    )
-
-                elif msg_type == "session_ready" and bridge_id:
-                    call_id = msg.get("call_id")
-                    session = state.calls.get(call_id)
-                    if session:
-                        session.status = CallStatus.ACTIVE
-                        session.acp_session_id = msg.get("acp_session_id")
-                        state.add_call_event(call_id, msg)
+                    if msg_type == "register":
+                        bridge_id = str(msg.get("bridge_id") or "win-pc-primary")
+                        _, previous_ws = state.register_bridge(
+                            bridge_id,
+                            ws,
+                            antigravity_ready=bool(msg.get("antigravity_ready", False)),
+                            allowed_workspaces=list(msg.get("allowed_workspaces", [])),
+                            default_workspace=msg.get("default_workspace"),
+                            connection_state=msg.get("connection_state"),
+                            acp_alive=msg.get("acp_alive"),
+                            status_detail=msg.get("status_detail"),
+                            active_sessions=int(msg.get("active_sessions", 0) or 0),
+                        )
+                        if previous_ws is not None:
+                            try:
+                                await previous_ws.close(code=4009, reason="Replaced by newer bridge session")
+                            except Exception:
+                                pass
+                        await ws.send_text(
+                            json.dumps({"type": "registered", "bridge_id": bridge_id})
+                        )
                         await _broadcast_clients(
-                            {"type": "call_status", "call": session.model_dump(mode="json")},
-                            target_device_id=session.device_id,
+                            {
+                                "type": "bridge_status",
+                                "bridges": [b.model_dump(mode="json") for b in state.list_effective_bridges()],
+                            }
                         )
 
-                elif msg_type == "session_error" and bridge_id:
-                    call_id = msg.get("call_id")
-                    session = state.calls.get(call_id)
-                    if session:
-                        session.status = CallStatus.FAILED
-                        session.end_reason = msg.get("error")
-                        state.add_call_event(call_id, msg)
+                    elif msg_type == "heartbeat" and bridge_id:
+                        state.update_bridge_heartbeat(
+                            bridge_id,
+                            antigravity_ready=msg.get("antigravity_ready"),
+                            connection_state=msg.get("connection_state"),
+                            acp_alive=msg.get("acp_alive"),
+                            status_detail=msg.get("status_detail"),
+                            active_sessions=msg.get("active_sessions"),
+                        )
+                        await ws.send_text(json.dumps({"type": "heartbeat_ack"}))
                         await _broadcast_clients(
-                            {"type": "call_status", "call": session.model_dump(mode="json")},
-                            target_device_id=session.device_id,
+                            {
+                                "type": "bridge_status",
+                                "bridges": [b.model_dump(mode="json") for b in state.list_effective_bridges()],
+                            }
                         )
 
-                elif msg_type in ("agent_update", "prompt_result", "standalone_result") and bridge_id:
-                    call_id = str(msg.get("call_id") or "standalone")
-                    state.add_call_event(call_id, msg)
-                    await _broadcast_clients({"type": msg_type, "event": msg})
+                    elif msg_type == "session_ready" and bridge_id:
+                        call_id = msg.get("call_id")
+                        session = state.calls.get(call_id)
+                        if session:
+                            session.status = CallStatus.ACTIVE
+                            session.acp_session_id = msg.get("acp_session_id")
+                            state.add_call_event(call_id, msg)
+                            await _broadcast_clients(
+                                {"type": "call_status", "call": session.model_dump(mode="json")},
+                                target_device_id=session.device_id,
+                            )
 
-                elif msg_type == "approval_request" and bridge_id:
-                    call_id = str(msg.get("call_id") or "standalone")
-                    rec = state.create_approval(
-                        approval_id=str(msg["approval_id"]),
-                        call_id=call_id,
-                        bridge_id=bridge_id,
-                        tool_name=str(msg.get("tool_name", "")),
-                        title=str(msg.get("title", "")),
-                        kind=str(msg.get("kind", "")),
-                        locations=list(msg.get("locations", [])),
-                        raw_input=dict(msg.get("raw_input", {})),
-                        options=list(msg.get("options", [])),
-                        source=msg.get("source"),
-                        workspace=msg.get("workspace"),
-                        command_or_path=msg.get("command_or_path"),
-                        explanation=msg.get("explanation"),
-                        risk_level=msg.get("risk_level"),
-                        requires_confirmation=msg.get("requires_confirmation"),
-                    )
-                    state.add_call_event(
-                        call_id,
-                        {
-                            "type": "approval_request",
-                            "approval_id": rec.approval_id,
-                            "tool_name": rec.tool_name,
-                            "title": rec.title,
-                            "risk_level": rec.risk_level.value,
-                        },
-                    )
-                    audit.record(
-                        "approval_requested",
-                        approval_id=rec.approval_id,
-                        call_id=rec.call_id,
-                        source=rec.source,
-                        tool_name=rec.tool_name,
-                        risk_level=rec.risk_level.value,
-                        workspace=rec.workspace,
-                    )
-                    await _broadcast_clients(
-                        {
-                            "type": "approval_request",
-                            "approval": rec.model_dump(mode="json"),
-                        }
-                    )
-                    if fcm.is_configured:
-                        call_obj = state.calls.get(call_id)
-                        target_devices = (
-                            [state.devices[call_obj.device_id]]
-                            if call_obj and call_obj.device_id in state.devices
-                            else list(state.devices.values())
+                    elif msg_type == "session_error" and bridge_id:
+                        call_id = msg.get("call_id")
+                        session = state.calls.get(call_id)
+                        if session:
+                            session.status = CallStatus.FAILED
+                            session.end_reason = msg.get("error")
+                            state.add_call_event(call_id, msg)
+                            await _broadcast_clients(
+                                {"type": "call_status", "call": session.model_dump(mode="json")},
+                                target_device_id=session.device_id,
+                            )
+
+                    elif msg_type in ("agent_update", "prompt_result", "standalone_result") and bridge_id:
+                        call_id = str(msg.get("call_id") or "standalone")
+                        state.add_call_event(call_id, msg)
+                        await _broadcast_clients({"type": msg_type, "event": msg})
+
+                    elif msg_type == "approval_request" and bridge_id:
+                        approval_id = str(msg.get("approval_id") or "").strip()
+                        if not approval_id:
+                            raise ValueError("Missing approval_id in approval_request")
+                        call_id = str(msg.get("call_id") or "standalone")
+                        rec = state.create_approval(
+                            approval_id=approval_id,
+                            call_id=call_id,
+                            bridge_id=bridge_id,
+                            tool_name=str(msg.get("tool_name", "")),
+                            title=str(msg.get("title", "")),
+                            kind=str(msg.get("kind", "")),
+                            locations=list(msg.get("locations", [])),
+                            raw_input=dict(msg.get("raw_input", {})),
+                            options=list(msg.get("options", [])),
+                            source=msg.get("source"),
+                            workspace=msg.get("workspace"),
+                            command_or_path=msg.get("command_or_path"),
+                            explanation=msg.get("explanation"),
+                            risk_level=msg.get("risk_level"),
+                            requires_confirmation=msg.get("requires_confirmation"),
                         )
-                        for dev in target_devices:
-                            if dev.fcm_token:
-                                try:
-                                    await fcm.send_approval_request(dev.fcm_token, rec)
-                                except Exception as exc:
-                                    logger.warning("FCM approval push failed: %s", exc)
+                        state.add_call_event(
+                            call_id,
+                            {
+                                "type": "approval_request",
+                                "approval_id": rec.approval_id,
+                                "tool_name": rec.tool_name,
+                                "title": rec.title,
+                                "risk_level": rec.risk_level.value,
+                            },
+                        )
+                        audit.record(
+                            "approval_requested",
+                            approval_id=rec.approval_id,
+                            call_id=rec.call_id,
+                            source=rec.source,
+                            tool_name=rec.tool_name,
+                            risk_level=rec.risk_level.value,
+                            workspace=rec.workspace,
+                        )
+                        await _broadcast_clients(
+                            {
+                                "type": "approval_request",
+                                "approval": rec.model_dump(mode="json"),
+                            }
+                        )
+                        if fcm.is_configured:
+                            call_obj = state.calls.get(call_id)
+                            target_devices = (
+                                [state.devices[call_obj.device_id]]
+                                if call_obj and call_obj.device_id in state.devices
+                                else list(state.devices.values())
+                            )
+                            for dev in target_devices:
+                                if dev.fcm_token:
+                                    try:
+                                        await fcm.send_approval_request(dev.fcm_token, rec)
+                                    except Exception as exc:
+                                        logger.warning("FCM approval push failed: %s", exc)
+                except (json.JSONDecodeError, KeyError, ValueError) as exc:
+                    logger.warning("Ignoring malformed /ws/bridge message: %s", exc)
+                    continue
 
         except WebSocketDisconnect:
             pass

@@ -121,7 +121,19 @@ flutter build apk --target-platform android-arm64 --release
    - Tap **Save & Register Device**.
 
 ### LAN Alternative (Over Wi-Fi Without USB)
-- Find your PC's Wi-Fi IPv4 address (`ipconfig`), allow inbound TCP port `8000` in Windows Firewall on your private network, and set **Backend URL** in Android Settings to `http://<YOUR_PC_LAN_IP>:8000`.
+1. **Generate strong tokens** for `.env` (minimum 32 characters; startup fails if placeholders or short tokens are used):
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+   Set `RP_CLIENT_BEARER_TOKEN`, `RP_BRIDGE_SECRET`, and `LIVEKIT_API_SECRET` in `.env`.
+2. **Assign a static LAN IP** to your Windows PC (via router DHCP reservation or Windows network settings) so your Android app's Backend URL does not break after reboots.
+3. **Bind to LAN:** Set `RP_BACKEND_HOST=0.0.0.0` in `.env` (or pass `--host 0.0.0.0` to `uvicorn`, as `scripts/start_rp_call.ps1` does). Only do this on a trusted private LAN or Tailscale.
+4. **Windows Firewall (Private profile only):** Allow inbound TCP port `8000` only on your Private network profile:
+   ```powershell
+   New-NetFirewallRule -DisplayName "RP CALL Backend (LAN)" -Direction Inbound -LocalPort 8000 -Protocol TCP -Action Allow -Profile Private
+   ```
+5. **Android cleartext HTTP/WS requirement:** `android_app/android/app/src/main/AndroidManifest.xml` sets `android:usesCleartextTraffic="true"` so the app can reach `http://<YOUR_PC_LAN_IP>:8000` and `ws://<YOUR_PC_LAN_IP>:8000` over your local LAN. For stricter production builds, replace this with an Android `network_security_config.xml` limited specifically to your PC's static LAN IP (or terminate TLS in front of the backend).
+6. Set **Backend URL** in Android **Settings** to `http://<YOUR_PC_LAN_IP>:8000`, paste `RP_CLIENT_BEARER_TOKEN`, and tap **Save & Register Device**.
 
 ---
 

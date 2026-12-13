@@ -1,9 +1,38 @@
 """Authentication helpers for client REST requests and PC bridge WebSocket."""
 
 import hmac
+import time
+from collections import defaultdict, deque
 from fastapi import Depends, Header, HTTPException, status
 
 from .config import BackendSettings, get_settings
+
+
+class AuthRateLimiter:
+    """In-memory sliding-window rate limiter for failed authentication attempts."""
+
+    def __init__(self, max_failures: int = 10, window_seconds: float = 60.0):
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self._failures: dict[str, deque[float]] = defaultdict(deque)
+
+    def _prune(self, ip: str, now: float) -> deque[float]:
+        dq = self._failures[ip]
+        cutoff = now - self.window_seconds
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        return dq
+
+    def is_limited(self, ip: str) -> bool:
+        now = time.monotonic()
+        dq = self._prune(ip, now)
+        return len(dq) >= self.max_failures
+
+    def record_failure(self, ip: str) -> bool:
+        now = time.monotonic()
+        dq = self._prune(ip, now)
+        dq.append(now)
+        return len(dq) >= self.max_failures
 
 
 def _constant_time_equals(a: str, b: str) -> bool:
